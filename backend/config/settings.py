@@ -92,13 +92,16 @@ REST_FRAMEWORK = {
 }
 SPECTACULAR_SETTINGS = {"TITLE": "Speech to Text API", "VERSION": "1.0.0"}
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-transcribe-live")
-# Naming both languages keeps mixed speech in one script more often than auto-detect.
-GEMINI_LANGUAGES = ["hi-IN", "en-IN"]
-GEMINI_POLISH_MODEL = "gemini-3.5-transcribe"
-POLISH_TIMEOUT_SECONDS = 20
-# Gemini ends a live session at 10 minutes, so we stop earlier.
+# GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-transcribe-live")
+# # Automatic, guided by vocabulary.py. Tested: adding en-IN writes more Hindi in Roman letters,
+# # and hi-IN alone spells English in Devanagari.
+# GEMINI_LANGUAGES = []
+# GEMINI_POLISH_MODEL = "gemini-3.5-transcribe"
+# POLISH_TIMEOUT_SECONDS = 20
+# GEMINI_SCRIPT_MODEL = "gemini-3.5-flash-lite"
+SCRIPT_TIMEOUT_SECONDS = 15
+# Keep the original recording cap as a resource limit.
 MAX_RECORDING_MS = 9 * 60 * 1000
 MAX_CONCURRENT_RECORDINGS = 3
 AUDIO_IDLE_SECONDS = 20

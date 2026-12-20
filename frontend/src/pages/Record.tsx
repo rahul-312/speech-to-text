@@ -5,7 +5,19 @@ import { clock } from '../api'
 import { Chevron, Letter, Mic, Page, Square, Wave } from '../icons'
 import { useRecorder } from '../useRecorder'
 
+// Render LiveRecorder again when the new streaming engine is connected.
 export default function Record() {
+  return (
+    <section className="mx-auto mt-12 max-w-xl rounded-3xl border border-line bg-white p-8 text-center">
+      <Mic className="mx-auto mb-4 size-10 text-accent" />
+      <h1 className="text-2xl font-bold">Live transcription is paused</h1>
+      <p className="my-4 text-muted">You can still search, edit and read your saved transcripts.</p>
+      <Link className="font-semibold text-accent underline" to="/history">Open history</Link>
+    </section>
+  )
+}
+
+export function LiveRecorder() {
   const { state, elapsed, level, start, stop } = useRecorder()
   const [title, setTitle] = useState('')
   const [slow, setSlow] = useState(false)

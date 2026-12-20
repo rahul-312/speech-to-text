@@ -4,7 +4,8 @@ import contextlib
 import pytest
 from channels.testing import WebsocketCommunicator
 
-from transcriptions import polish, transcriber
+# from transcriptions import polish, scripts
+from transcriptions import transcriber
 from transcriptions.consumers import TranscribeConsumer
 from transcriptions.models import Transcription
 
@@ -24,7 +25,7 @@ class FakeEngine:
     async def send(self, _pcm):
         self.sent += 1
         if self.fail:
-            await self.out.put(RuntimeError("429 quota"))
+            await self.out.put(RuntimeError("stream failed"))
         elif self.sent == 1:
             await self.out.put(("interim", "नमस्ते"))
             await self.out.put(("final", "नमस्ते world "))
@@ -51,11 +52,15 @@ def engine(monkeypatch, settings):
     async def fake_open():
         yield holder()
 
-    async def no_polish(_pcm, _live):
-        return None
+#     async def no_polish(_pcm, _live):
+#         return None
+
+#     async def no_fix(_texts):
+#         return None
 
     monkeypatch.setattr(transcriber, "open_transcriber", fake_open)
-    monkeypatch.setattr(polish, "polish", no_polish)
+#     monkeypatch.setattr(polish, "polish", no_polish)
+#     monkeypatch.setattr(scripts, "fix_scripts", no_fix)
     return holder
 
 
@@ -87,6 +92,16 @@ async def test_happy_path_saves_finals_and_trailing_interim(engine):
     assert item.status == "completed" and item.duration_ms == 200
     segments = [(s.seq, s.text) async for s in item.segments.all()]
     assert segments == [(1, "नमस्ते world"), (2, "last words")]
+    assert TranscribeConsumer.active == 0
+
+
+async def test_disabled_engine_creates_no_recording(settings):
+    settings.APP_PASSCODE = "secret"
+    ws = await start()
+    assert (await ws.receive_json_from())["code"] == "unavailable"
+    assert (await ws.receive_output())["type"] == "websocket.close"
+    await ws.disconnect()
+    assert await Transcription.objects.acount() == 0
     assert TranscribeConsumer.active == 0
 
 
@@ -127,7 +142,7 @@ async def test_engine_error_is_reported(engine, monkeypatch):
     await until(ws, "ready")
     await ws.send_to(bytes_data=CHUNK)
     seen = await until(ws, "done")
-    assert any("free-tier" in m.get("message", "") for m in seen)
+    assert any("stopped unexpectedly" in m.get("message", "") for m in seen)
     assert (await Transcription.objects.aget()).status == "interrupted"
 
 
@@ -137,35 +152,61 @@ async def test_concurrency_limit(engine, settings):
     assert "busy" in (await ws.receive_json_from())["message"]
 
 
-async def test_polish_replaces_live_text(engine, monkeypatch):
-    seen = {}
+# async def test_polish_replaces_live_text(engine, monkeypatch):
+#     seen = {}
 
-    async def fake(pcm, live):
-        seen.update(size=len(pcm), live=live)
-        return [(0, 100, "polished text")]
+#     async def fake(pcm, live):
+#         seen.update(size=len(pcm), live=live)
+#         return [(0, 100, "नमस्ते polished world")]
 
-    monkeypatch.setattr(polish, "polish", fake)
-    ws = await start()
-    await until(ws, "ready")
-    await ws.send_to(bytes_data=CHUNK)
-    await until(ws, "final")
-    await ws.send_json_to({"type": "stop"})
-    kinds = [m["type"] for m in await until(ws, "done")]
-    assert "polished" in kinds
-    assert seen == {"size": 3200, "live": "नमस्ते world last words"}
-    item = await Transcription.objects.aget()
-    assert [s.text async for s in item.segments.all()] == ["polished text"]
+#     monkeypatch.setattr(polish, "polish", fake)
+#     ws = await start()
+#     await until(ws, "ready")
+#     await ws.send_to(bytes_data=CHUNK)
+#     await until(ws, "final")
+#     await ws.send_json_to({"type": "stop"})
+#     kinds = [m["type"] for m in await until(ws, "done")]
+#     assert "polished" in kinds
+#     assert seen == {"size": 3200, "live": "नमस्ते world last words"}
+#     item = await Transcription.objects.aget()
+#     assert [s.text async for s in item.segments.all()] == ["नमस्ते polished world"]
 
 
-async def test_interrupted_recording_is_not_polished(engine, monkeypatch):
-    async def fail(_pcm, _live):
-        raise AssertionError("should not run")
+# async def test_interrupted_recording_is_not_polished(engine, monkeypatch):
+#     async def fail(_pcm, _live):
+#         raise AssertionError("should not run")
 
-    monkeypatch.setattr(polish, "polish", fail)
-    ws = await start()
-    await until(ws, "ready")
-    await ws.send_to(bytes_data=CHUNK)
-    await until(ws, "final")
-    await ws.disconnect(timeout=5)
-    item = await Transcription.objects.aget()
-    assert item.status == "interrupted" and await item.segments.acount() == 2
+#     monkeypatch.setattr(polish, "polish", fail)
+#     ws = await start()
+#     await until(ws, "ready")
+#     await ws.send_to(bytes_data=CHUNK)
+#     await until(ws, "final")
+#     await ws.disconnect(timeout=5)
+#     item = await Transcription.objects.aget()
+#     assert item.status == "interrupted" and await item.segments.acount() == 2
+
+
+# async def record_one(ws):
+#     await until(ws, "ready")
+#     await ws.send_to(bytes_data=CHUNK)
+#     await until(ws, "final")
+#     await ws.send_json_to({"type": "stop"})
+#     await until(ws, "done")
+#     item = await Transcription.objects.aget()
+#     return [s.text async for s in item.segments.all()]
+
+
+# async def test_scripts_are_fixed_even_without_polish(engine, monkeypatch):
+#     async def fix(texts):
+#         return [f"fixed {t}" for t in texts]
+
+#     monkeypatch.setattr(scripts, "fix_scripts", fix)
+#     assert await record_one(await start()) == ["fixed नमस्ते world", "fixed last words"]
+
+
+# async def test_script_flip_keeps_live_text(engine, monkeypatch):
+#     async def flipped(_pcm, _live):
+#         return [(0, 100, "namaste world last words")]
+
+#     monkeypatch.setattr(polish, "polish", flipped)
+#     assert await record_one(await start()) == ["नमस्ते world", "last words"]
