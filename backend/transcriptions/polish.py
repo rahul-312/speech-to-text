@@ -1,16 +1,18 @@
 """Second pass: transcribe the whole recording again, with full sentence context."""
 
-import asyncio
-import base64
+# import asyncio
+# import base64
 import io
 import logging
 import re
 import wave
 from array import array
 
-from django.conf import settings
-from google import genai
-from google.genai import types
+# from django.conf import settings
+# from google import genai
+# from google.genai import types
+
+# from .vocabulary import VOCABULARY
 
 log = logging.getLogger(__name__)
 
@@ -47,8 +49,8 @@ def devanagari_share(text: str) -> float:
 
 
 def flips_script(texts: list[str], live_text: str) -> bool:
-    """True if Roman live text came back in Devanagari, which also respells English."""
-    return devanagari_share(" ".join(texts)) > devanagari_share(live_text) + 0.2
+    """True if the mix of scripts changed a lot, for example English respelled in Hindi."""
+    return abs(devanagari_share(" ".join(texts)) - devanagari_share(live_text)) > 0.2
 
 
 def to_wav(pcm: bytes) -> bytes:
@@ -61,43 +63,48 @@ def to_wav(pcm: bytes) -> bytes:
     return out.getvalue()
 
 
-async def transcribe(client, pcm: bytes) -> str:
-    audio = base64.b64encode(to_wav(pcm)).decode()
-    result = await client.aio.interactions.create(
-        model=settings.GEMINI_POLISH_MODEL,
-        input=[{"type": "audio", "data": audio, "mime_type": "audio/wav"}],
-        generation_config={"transcription_config": {"language_codes": settings.GEMINI_LANGUAGES}},
-        store=False,
-    )
-    return (result.output_text or "").strip()
+# async def transcribe(client, pcm: bytes) -> str:
+#     audio = base64.b64encode(to_wav(pcm)).decode()
+#     result = await client.aio.interactions.create(
+#         model=settings.GEMINI_POLISH_MODEL,
+#         input=[{"type": "audio", "data": audio, "mime_type": "audio/wav"}],
+#         generation_config={
+#             "transcription_config": {
+#                 "language_codes": settings.GEMINI_LANGUAGES,
+#                 "custom_vocabulary": VOCABULARY,
+#             }
+#         },
+#         store=False,
+#     )
+#     return (result.output_text or "").strip()
 
 
-async def polish(pcm: bytes, live_text: str) -> list[tuple[int, int, str]] | None:
-    """Return (start_ms, end_ms, text) parts, or None to keep the live text."""
-    try:
-        parts = split(pcm)
-        if len(parts) > MAX_PARTS:
-            return None
-        client = genai.Client(
-            api_key=settings.GEMINI_API_KEY,
-            http_options=types.HttpOptions(
-                api_version="v1beta", retry_options=types.HttpRetryOptions(attempts=1)
-            ),
-        )
-        async with asyncio.timeout(settings.POLISH_TIMEOUT_SECONDS):
-            texts = await asyncio.gather(
-                *(transcribe(client, pcm[start * 2 : end * 2]) for start, end in parts)
-            )
-    except Exception:
-        log.exception("Polish failed; keeping live text")
-        return None
-    for (start, end), text in zip(parts, texts, strict=True):
-        if not plausible([text], (end - start) / RATE, ""):
-            return None
-    if not plausible(texts, len(pcm) / 2 / RATE, live_text) or flips_script(texts, live_text):
-        return None
-    return [
-        (start * 1000 // RATE, end * 1000 // RATE, text)
-        for (start, end), text in zip(parts, texts, strict=True)
-        if text
-    ]
+# async def polish(pcm: bytes, live_text: str) -> list[tuple[int, int, str]] | None:
+#     """Return (start_ms, end_ms, text) parts, or None to keep the live text."""
+#     try:
+#         parts = split(pcm)
+#         if len(parts) > MAX_PARTS:
+#             return None
+#         client = genai.Client(
+#             api_key=settings.GEMINI_API_KEY,
+#             http_options=types.HttpOptions(
+#                 api_version="v1beta", retry_options=types.HttpRetryOptions(attempts=1)
+#             ),
+#         )
+#         async with asyncio.timeout(settings.POLISH_TIMEOUT_SECONDS):
+#             texts = await asyncio.gather(
+#                 *(transcribe(client, pcm[start * 2 : end * 2]) for start, end in parts)
+#             )
+#     except Exception as exc:
+#         log.warning("Polish failed, keeping live text: %s", str(exc)[:200] or type(exc).__name__)
+#         return None
+#     for (start, end), text in zip(parts, texts, strict=True):
+#         if not plausible([text], (end - start) / RATE, ""):
+#             return None
+#     if not plausible(texts, len(pcm) / 2 / RATE, live_text):
+#         return None
+#     return [
+#         (start * 1000 // RATE, end * 1000 // RATE, text)
+#         for (start, end), text in zip(parts, texts, strict=True)
+#         if text
+#     ]

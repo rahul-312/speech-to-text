@@ -46,4 +46,5 @@ async def main(path):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    asyncio.run(main(sys.argv[1]))
+    # asyncio.run(main(sys.argv[1]))
+    sys.exit("The Gemini transcription spike is disabled.")

@@ -2,13 +2,15 @@ import asyncio
 import json
 import logging
 
-from channels.db import database_sync_to_async
+# from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from django.conf import settings
-from django.db import transaction
+
+# from django.db import transaction
 from django.utils import timezone
 
-from . import polish, transcriber
+# from . import polish, scripts
+from . import transcriber
 from .models import Segment, Transcription
 from .permissions import passcode_ok
 
@@ -23,7 +25,7 @@ ABORT = object()
 
 class TranscribeConsumer(AsyncWebsocketConsumer):
     """Client: start(JSON), audio(binary), stop(JSON).
-    Server: ready, interim, final, limit, polishing, polished, error, done."""
+    Server: ready, interim, final, limit, error, done."""
 
     active = 0  # single process, so a class counter is enough
 
@@ -87,8 +89,8 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
 
     async def _run(self, title):
         self.audio_ms = 0
-        self.audio = bytearray()
-        self.live = []
+#         self.audio = bytearray()
+#         self.live = []  # (start_ms, end_ms, text)
         self.seq = 0
         self.segment_start = None
         self.last_end = 0
@@ -112,6 +114,8 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
                     status = Transcription.Status.COMPLETED
             finally:
                 await engine_cm.__aexit__(None, None, None)
+        except transcriber.EngineUnavailable:
+            await self._emit("error", code="unavailable", message="Transcription paused.")
         except Exception as exc:
             log.exception("Transcription failed")
             await self._emit("error", message=_friendly(exc))
@@ -119,8 +123,8 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
             self.stopping = True
             try:
                 await self._finalize(status)
-                if status == Transcription.Status.COMPLETED and not self.disconnected:
-                    await self._polish()
+#                 if status == Transcription.Status.COMPLETED and not self.disconnected:
+#                     await self._polish()
             except Exception:
                 log.exception("Could not finalize transcription")
             finally:
@@ -166,7 +170,7 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
                 clean = False
                 break
             await engine.send(item)
-            self.audio += item
+#             self.audio += item
             self.audio_ms += len(item) // BYTES_PER_MS
             if (
                 self.audio_ms >= settings.MAX_RECORDING_MS
@@ -209,15 +213,16 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
         if not text:
             return
         self.seq += 1
+        start = self.last_end if start is None else start
+#         self.live.append((start, self.audio_ms, text))
         segment = await Segment.objects.acreate(
             transcription=self.item,
             seq=self.seq,
             text=text,
             original_text=text,
-            start_ms=self.last_end if start is None else start,
+            start_ms=start,
             end_ms=self.audio_ms,
         )
-        self.live.append(text)
         self.last_end = self.audio_ms
         await self._emit(
             "final",
@@ -233,27 +238,37 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
             status=status, duration_ms=self.audio_ms, updated_at=timezone.now()
         )
 
-    async def _polish(self):
-        """Replace the live text with a more accurate pass over the whole recording."""
-        if not self.live:
-            return
-        await self._emit("polishing")
-        parts = await polish.polish(bytes(self.audio), " ".join(self.live))
-        if parts:
-            segments = await self._replace_segments(parts)
-            await self._emit("polished", segments=segments)
+#     async def _polish(self):
+#         """Second pass for accuracy, then put each word in its own script."""
+#         if not self.live:
+#             return
+#         await self._emit("polishing")
+#         live_text = " ".join(text for *_, text in self.live)
+#         polished = await polish.polish(bytes(self.audio), live_text)
+#         parts = polished or self.live
+#         texts = [text for *_, text in parts]
+#         fixed = await scripts.fix_scripts(texts)
+#         if fixed:
+#             parts = [
+#                 (start, end, text) for (start, end, _), text in zip(parts, fixed, strict=True)
+#             ]
+#         elif polished and polish.flips_script(texts, live_text):
+#             parts = self.live
+#         if parts != self.live:
+#             segments = await self._replace_segments(parts)
+#             await self._emit("polished", segments=segments)
 
-    @database_sync_to_async
-    def _replace_segments(self, parts):
-        with transaction.atomic():
-            self.item.segments.all().delete()
-            rows = [
-                self.item.segments.create(
-                    seq=i, text=text, original_text=text, start_ms=start, end_ms=end
-                )
-                for i, (start, end, text) in enumerate(parts, 1)
-            ]
-        return [{"id": r.id, "seq": r.seq, "text": r.text} for r in rows]
+#     @database_sync_to_async
+#     def _replace_segments(self, parts):
+#         with transaction.atomic():
+#             self.item.segments.all().delete()
+#             rows = [
+#                 self.item.segments.create(
+#                     seq=i, text=text, original_text=text, start_ms=start, end_ms=end
+#                 )
+#                 for i, (start, end, text) in enumerate(parts, 1)
+#             ]
+#         return [{"id": r.id, "seq": r.seq, "text": r.text} for r in rows]
 
     async def _emit(self, kind, **data):
         if self.disconnected:
@@ -265,13 +280,13 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
 
 
 def _friendly(exc) -> str:
-    text = str(exc).lower()
-    if "gemini_api_key" in text:
-        return "The server has no Gemini API key configured"
-    if "429" in text or "quota" in text or "resource_exhausted" in text:
-        return "Gemini free-tier limit reached, try again later"
-    if "api key" in text or "401" in text or "403" in text:
-        return "Gemini rejected the API key"
+#     text = str(exc).lower()
+#     if "gemini_api_key" in text:
+#         return "The server has no Gemini API key configured"
+#     if "429" in text or "quota" in text or "resource_exhausted" in text:
+#         return "Gemini free-tier limit reached, try again later"
+#     if "api key" in text or "401" in text or "403" in text:
+#         return "Gemini rejected the API key"
     if isinstance(exc, TimeoutError):
-        return "Could not reach Gemini in time"
+        return "The transcription engine timed out"
     return "The transcription service stopped unexpectedly"
