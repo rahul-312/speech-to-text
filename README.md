@@ -5,6 +5,8 @@ A work in progress toward real-time Hindi, English and Hinglish transcription.
 The previous Gemini integration is disabled. The current preview uses our own
 NumPy feature extractor and requires no transcription API key or model weights.
 
+[Audio specifications](#audio-specifications) · [Performance](#performance) · [Run locally](#run-locally) · [API](#api)
+
 ## What works today
 
 | In the app | What happens |
@@ -25,6 +27,114 @@ The browser keeps a temporary copy of your microphone recording until you
 discard it, start another recording, switch sources or leave the page.
 **History** stores text and metadata in the database independently of audio
 previews. Existing transcripts remain available.
+
+## Technology stack
+
+| Layer | Tools in use | Responsibility |
+| --- | --- | --- |
+| Web app | React 19, TypeScript, Vite 8, Tailwind CSS, TanStack Query | Recording controls, spectrum display and transcript history |
+| Browser audio | MediaDevices, Web Audio, AudioWorklet, HTML audio player | Microphone capture, conversion, WAV decoding and temporary playback |
+| Server | Python 3.13, Django 6.1, Django REST Framework, Channels | History API, shared passcode and WebSocket sessions |
+| Feature extraction | NumPy 2.2.6, Python `wave` and `time.perf_counter` | Log-Mel features, offline WAV replay and timings |
+| Storage | SQLite locally, PostgreSQL via psycopg for deployment | Transcript metadata and text segments |
+| Serving | Daphne during development, Uvicorn and WhiteNoise in Docker | ASGI requests, WebSockets and built frontend assets |
+| Verification | unittest, pytest, Vitest, Ruff, Oxlint | Audio correctness, API and socket behavior, frontend logic and linting |
+
+Exact dependencies are in [backend requirements](requirements.txt),
+[engine requirements](speech_engine/requirements.txt) and the [frontend lockfile](frontend/package-lock.json).
+
+## Audio specifications
+
+| Stage | Specification | What it means |
+| --- | --- | --- |
+| Sample rate | **16 kHz** | 16,000 samples per second after browser conversion |
+| Channels and encoding | Mono, signed 16-bit PCM, little-endian | One channel, 2 bytes per sample, values from −32,768 to 32,767 |
+| Raw audio rate | 256 kbit/s | 32,000 bytes/s or 1.92 MB/min before network overhead |
+| Browser messages | 100 ms | 1,600 samples or 3,200 bytes each, with a shorter final message when needed |
+| Microphone | 75 Hz high-pass filter | Reduces low rumble. Browser noise suppression and echo cancellation are requested, automatic gain is disabled where supported |
+| Analysis window | 25 ms, 400 samples | Hamming window, no centered padding |
+| Frame step | 10 ms, 160 samples | 15 ms overlap, 100 frame starts per second in steady state |
+| Spectrum | 512-point real FFT | 257 frequency bins from 0 to 8 kHz, spaced 31.25 Hz apart |
+| Features | 80 triangular Mel filters | Natural log of band energy floored at `1e-10`, stored as float32 |
+| Session limits | 9 minutes, 3 concurrent sessions per process | Up to 17.28 MB of raw PCM per full session. Pauses count toward elapsed time |
+
+The first 100 ms message produces **8 complete frames**. The engine keeps
+the overlapping samples for the next message. Stop adds one right-padded
+frame only when some audio is still uncovered. This is why multiplying
+duration by 100 gives an approximate frame count.
+
+## Performance
+
+### Microphone observation
+
+The following values came from one live recording. The server timed feature
+extraction while audio arrived at microphone speed.
+
+| Audio processed | Feature frames | Log-Mel values | Compute time | Real-time factor | Extraction speed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7.99 s | 798 | 63,840 | 32.51 ms | ≈ 0.00407 | ≈ 246× real time |
+
+**32.51 ms** is the sum of extraction calls across the recording. It excludes
+microphone capture, networking, queueing and rendering. A live recording
+still takes 7.99 seconds to capture. These numbers cannot measure speech
+clarity, word accuracy or how quickly text will appear.
+
+### How to read the charts
+
+- **Median total** measures the time to extract all frames and flush the tail.
+- **p50 and p95** describe individual 100 ms messages. At p95, 95% of measured
+  calls finished within the displayed time. The chart uses microseconds
+  (1,000 µs = 1 ms). Compare against the 100,000 µs between messages.
+- **Real-time factor (RTF)** is compute seconds divided by audio seconds.
+  Below 1 means extraction kept up on average. **Speed** is its reciprocal.
+
+The benchmark runs the [extractor](speech_engine/audio.py) directly without
+playback delays. It repeats one second of seeded synthetic PCM (seed 42),
+warms up for two seconds and measures five fresh streams per duration.
+The total is the median of five runs. Message percentiles pool all five
+runs and exclude the final flush. Back-to-back calls have different timing
+from live capture, so compare benchmark runs with each other.
+
+<!-- benchmark:start -->
+
+### Latest extractor benchmark
+
+2026-12-21 14:33:04 UTC · engine revision `39513d6` · Intel Core i5-1155G7 · Windows 11 AMD64 · Python 3.13.1 · NumPy 2.2.6
+
+![Median extraction time and message timing by audio duration](docs/performance/timings.svg)
+
+| Audio (s) | Messages | Frames | Median total (ms) | p50 (µs) | p95 (µs) | RTF | Speed |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 10 | 99 | 1.2012 | 116.0 | 134.65 | 0.0012012 | 832.5× |
+| 10 | 100 | 999 | 13.9102 | 118.0 | 352.35 | 0.00139102 | 718.9× |
+| 60 | 600 | 5999 | 91.7757 | 134.7 | 289.65 | 0.00152959 | 653.8× |
+| 540 | 5400 | 53999 | 564.2764 | 95.5 | 248.7 | 0.00104496 | 957.0× |
+
+### One-minute reference over time
+
+Compare runs on the same machine under similar load. Lower times are better.
+
+| UTC | Revision | Machine | Median total (ms) | p95 (µs) | Speed |
+| --- | --- | --- | ---: | ---: | ---: |
+| 2026-12-21 14:33:04 | `39513d6` | Intel Core i5-1155G7 | 91.7757 | 289.65 | 653.8× |
+| 2026-12-21 14:10:00 | `39513d6` | Intel Core i5-1155G7 | 41.3319 | 95.42 | 1451.7× |
+
+<!-- benchmark:end -->
+
+### Update the performance history
+
+From the project root with the virtual environment active, replace the example
+CPU label with your machine's processor name and run
+
+```sh
+python -m scripts.benchmark_audio --machine "Intel Core i5-1155G7"
+```
+
+This appends four rows to the [measurement history](docs/performance/history.csv),
+updates the charts and refreshes the tables above. The revision gets a
+`-modified` suffix if the engine has uncommitted changes. Run
+`python -m scripts.benchmark_audio --render` to regenerate the report from
+existing data. No recordings, passcodes or transcripts enter the benchmark.
 
 ## Run locally
 
@@ -88,20 +198,11 @@ React + TypeScript
                               Mel bands and timing → React
 ```
 
-- The browser requests echo cancellation and noise suppression
-  with automatic gain disabled. A 75 Hz high-pass filter reduces rumble.
-  The worklet converts to signed 16-bit PCM without boosting quiet intervals.
 - For **Replay**, the browser decodes WAV files up to 100 MiB and nine minutes,
   resamples to 16 kHz and mixes channels to mono. The playback clock determines
   which samples to send. Stop includes the last partial chunk.
-- Each session has its own buffer. A 25 ms Hamming window
-  advances every 10 ms. A 512-point FFT and 80 triangular Mel filters produce
-  a row of log energies. No left padding is used. Stop pads a final window
-  only if samples would otherwise be missed.
-- Each bar shows the peak log energy for one band in the latest
-  nonempty batch. For example, one 7.99-second recording produced 798 frames
-  in 32.51 ms of extraction time. This excludes playback, networking and UI
-  time. The counters cannot tell you how clear the speech sounds.
+- Each session has a separate buffer. Extraction runs in a worker thread.
+  Each bar shows the peak log energy for one band in the latest nonempty batch.
 
 ### Standalone WAV replay
 

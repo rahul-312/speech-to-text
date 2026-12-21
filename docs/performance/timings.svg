@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="338" viewBox="0 0 920 338">
+<title>Log-Mel extraction time and per-message latency</title>
+<rect width="920" height="338" rx="16" fill="#f4f8fa"/>
+<g font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#183246">
+<text x="24" y="38" font-weight="bold">Audio</text>
+<text x="113" y="38" font-weight="bold">Median total · ms</text>
+<text x="504" y="38" font-weight="bold">Per 100 ms message · µs</text>
+<text x="24" y="85">1 s</text>
+<rect x="113" y="73" width="0.59" height="14" fill="#116c59"/>
+<text x="121.59" y="85">1.20</text>
+<rect x="504" y="62" width="90.86" height="14" fill="#285da8"/>
+<text x="602.86" y="74">116.00</text>
+<rect x="504" y="84" width="105.47" height="14" fill="#a64a13"/>
+<text x="617.47" y="96">134.65</text>
+<text x="24" y="146">10 s</text>
+<rect x="113" y="134" width="6.80" height="14" fill="#116c59"/>
+<text x="127.80" y="146">13.91</text>
+<rect x="504" y="123" width="92.43" height="14" fill="#285da8"/>
+<text x="604.43" y="135">118.00</text>
+<rect x="504" y="145" width="276.00" height="14" fill="#a64a13"/>
+<text x="788.00" y="157">352.35</text>
+<text x="24" y="207">60 s</text>
+<rect x="113" y="195" width="44.89" height="14" fill="#116c59"/>
+<text x="165.89" y="207">91.78</text>
+<rect x="504" y="184" width="105.51" height="14" fill="#285da8"/>
+<text x="617.51" y="196">134.70</text>
+<rect x="504" y="206" width="226.89" height="14" fill="#a64a13"/>
+<text x="738.89" y="218">289.65</text>
+<text x="24" y="268">540 s</text>
+<rect x="113" y="256" width="276.00" height="14" fill="#116c59"/>
+<text x="397.00" y="268">564.28</text>
+<rect x="504" y="245" width="74.81" height="14" fill="#285da8"/>
+<text x="586.81" y="257">95.50</text>
+<rect x="504" y="267" width="194.81" height="14" fill="#a64a13"/>
+<text x="706.81" y="279">248.70</text>
+<text x="24" y="316">Five runs per duration · lower is faster</text>
+<text x="504" y="316" fill="#285da8">■ Median (p50)</text>
+<text x="666" y="316" fill="#a64a13">■ 95th percentile (p95)</text>
+</g></svg>
