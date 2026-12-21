@@ -1,103 +1,191 @@
 # Speech to Text
 
-Live transcription is paused while the [streaming recognizer](docs/STREAMING_ASR_PLAN.md)
-is in development. History, editing and read-aloud remain available. No Gemini key is
-required. See the [free cloud plan](docs/FREE_CLOUD_SETUP.md) for training and deployment.
+A work in progress toward real-time Hindi, English and Hinglish transcription.
+**The app can record, play back and analyze audio. It does not recognize words yet.**
+The previous Gemini integration is disabled. The current preview uses our own
+NumPy feature extractor and requires no transcription API key or model weights.
 
-<!-- Previous Gemini setup
-Speak in Hindi, English or a mix of both, and watch the words appear live. Every
-transcription is saved, and the history can be searched, edited and deleted.
+## What works today
 
-**Stack:** React + Vite + TypeScript, Django + DRF + Channels, Gemini
-`gemini-3.5-transcribe-live`, PostgreSQL.
+| In the app | What happens |
+| --- | --- |
+| **Record → Microphone** | Start recording, speak and press **Stop**. Listen to **Your recording**, discard it or record again. |
+| **Record → Test a WAV file** | Choose a file. **Play locally** lets you listen in the browser. **Replay** sends audio through the same engine as the microphone while you listen. Pause, resume or stop at any point. |
+| **Mel spectrum** | Watch the energy in 80 frequency bands change as the server processes the audio. The counters show the audio duration, feature frames and cumulative extraction time. |
+| **History** | Add text manually, search titles and text, rename entries, edit or delete segments, and delete entries. Open an entry to copy, download or read it aloud using the device's available voices. |
 
-## How it works
+### What gets saved
 
-```
-Browser mic -> AudioWorklet (16 kHz PCM, 100 ms chunks)
-     |  WebSocket: audio up, transcripts down
-     v
-Django Channels consumer <-> Gemini live transcription
-     |  saves each final segment as it arrives
-     v
-PostgreSQL <- DRF CRUD API <- React history pages
-```
+Microphone capture and **Replay** send audio to the Django server for processing.
+The preview creates no database entry and does not save audio, features or text
+on the server. **Play locally** and listening back after Stop use the browser
+player without sending the audio again.
 
-- The Gemini key stays on the server.
-- Interim text is shown in grey and replaced by the final text.
-- After Stop, the whole recording is transcribed again with `gemini-3.5-transcribe` for accuracy.
-  If that fails, looks wrong or changes script, the live text is kept.
-- A final step puts each word in its own script, such as "So कैसे हो तुम लोग?". Live text may
-  show Hindi in Roman letters until then.
-- If the connection drops, finalized text is kept and the recording is marked `interrupted`.
-- Recordings stop at 9 minutes because Gemini ends a live session at 10.
-
--->
+The browser keeps a temporary copy of your microphone recording until you
+discard it, start another recording, switch sources or leave the page.
+**History** stores text and metadata in the database independently of audio
+previews. Existing transcripts remain available.
 
 ## Run locally
 
-Needs Python 3.13, Node 22 and PostgreSQL (with a database created for the app).
+Use Python 3.13 and Node.js 22. SQLite is enough for development. There is no
+Redis or separate inference service to start.
 
-```
+From the repository root in PowerShell, start Django in the first terminal.
+
+```powershell
 python -m venv .venv
-.venv\Scripts\activate                  # macOS/Linux: source .venv/bin/activate
-pip install -r requirements-dev.txt
-copy .env.example .env                  # adjust local settings if needed (macOS/Linux: cp)
-cd backend
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+Set-Location backend
 python manage.py migrate
-python -m uvicorn config.asgi:application --port 8000
+python manage.py runserver 127.0.0.1:8000
 ```
 
-In a second terminal:
+Daphne handles WebSockets under `runserver`. On macOS or Linux, activate with
+`source .venv/bin/activate`, copy `.env.example` to `.env` if needed and use
+`cd backend` before running the Django commands.
 
-```
+In a second terminal, start Vite from the repository root.
+
+```sh
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Open http://localhost:5173. If `DATABASE_URL` is empty and `DEBUG=1`, SQLite is used
-so the app can be tried quickly.
+Open [localhost:5173](http://localhost:5173). Vite proxies `/api` and `/ws`
+to Django. Allow microphone access when prompted. For a quick check, speak for
+a few seconds, stop and listen back. The frame count should increase during
+recording, and History should remain unchanged.
+
+### Configuration
+
+| Setting | Behavior |
+| --- | --- |
+| `DEBUG` | The example file uses `1` for local development. The default without it is `0`. |
+| `DATABASE_URL` | Leave empty in development for SQLite or set a PostgreSQL connection URL. |
+| `APP_PASSCODE` | Shared by all users. An empty value in debug mode disables the passcode check. |
+| `SECRET_KEY` | Set a private Django secret for production. |
+| `ALLOWED_HOSTS` | Comma-separated hostnames. Defaults to `localhost,127.0.0.1`. |
+| `ENABLE_FEATURE_PREVIEW` | Defaults to `1`. Set to `0` to disable server-side audio preview. |
+
+When `DEBUG=0`, Django requires `SECRET_KEY`, `APP_PASSCODE` and `DATABASE_URL`.
+Keep credentials in the environment or the ignored `.env` file.
+
+## How audio moves through the app
+
+```text
+React + TypeScript
+  Microphone → AudioWorklet ─┐
+  WAV file → Web Audio ──────┴─→ 16 kHz mono PCM, 100 ms per message
+                                      ↓ WebSocket
+                              Django Channels
+                                      ↓ worker thread
+                              speech_engine.audio
+                                      ↓
+                              Mel bands and timing → React
+```
+
+- The browser requests echo cancellation and noise suppression
+  with automatic gain disabled. A 75 Hz high-pass filter reduces rumble.
+  The worklet converts to signed 16-bit PCM without boosting quiet intervals.
+- For **Replay**, the browser decodes WAV files up to 100 MiB and nine minutes,
+  resamples to 16 kHz and mixes channels to mono. The playback clock determines
+  which samples to send. Stop includes the last partial chunk.
+- Each session has its own buffer. A 25 ms Hamming window
+  advances every 10 ms. A 512-point FFT and 80 triangular Mel filters produce
+  a row of log energies. No left padding is used. Stop pads a final window
+  only if samples would otherwise be missed.
+- Each bar shows the peak log energy for one band in the latest
+  nonempty batch. For example, one 7.99-second recording produced 798 frames
+  in 32.51 ms of extraction time. This excludes playback, networking and UI
+  time. The counters cannot tell you how clear the speech sounds.
+
+### Standalone WAV replay
+
+To test the extractor without Django or a microphone, put a mono 16 kHz
+16-bit PCM WAV at `samples/test.wav`. Run from the repository root with the
+virtual environment active. The first command is only needed for an engine-only
+installation.
+
+```sh
+python -m pip install -r speech_engine/requirements.txt
+python -m speech_engine.replay samples/test.wav --verbose
+python -m speech_engine.replay samples/test.wav --fast
+```
+
+The CLI simulates microphone delivery without playing sound. `--verbose`
+prints per-message timing. `--fast` skips playback delays. Both report sample,
+message and frame counts, final flush frames, wall time and compute time.
 
 ## API
 
-Interactive docs are at `/api/docs`. Send the passcode as the `X-Passcode` header.
+See [interactive REST documentation](http://127.0.0.1:8000/api/docs).
+Use the `X-Passcode` header for protected REST calls.
 
 | Method | Path | Purpose |
-|---|---|---|
-| WS | `/ws/transcribe` | Paused until the new engine is connected |
-| GET, POST | `/api/transcriptions` | List (`search`, `page`) and create |
-| GET, PATCH, DELETE | `/api/transcriptions/{id}` | Read, rename, delete |
-| PATCH, DELETE | `/api/transcriptions/{id}/segments/{segment_id}` | Edit or remove a segment |
+| --- | --- | --- |
+| GET | `/api/health` | Health check |
+| GET, POST | `/api/transcriptions` | List with `search` and `page`, or create with `title` and optional `text` |
+| GET, PATCH, DELETE | `/api/transcriptions/{id}` | Read, rename or delete an entry |
+| PATCH, DELETE | `/api/transcriptions/{id}/segments/{segment_id}` | Edit text or delete a segment |
 
-## Tests
+### WebSocket preview
 
+1. Connect to `/ws/transcribe`. Send `{"type":"start","mode":"features","passcode":"..."}`.
+2. Wait for `ready` with `max_ms`. Send binary PCM16LE audio, normally 3,200 bytes per message.
+3. Read `features` events with cumulative `samples`, `frames`, `compute_ms` and the latest `bands`.
+4. Optionally send `{"type":"pause"}`. The next audio chunk resumes processing.
+5. Send `{"type":"stop"}` after the last samples. Wait for the final update and `done`, then close with code 1000. The server closes after two seconds if the client leaves the socket open.
+
+The server can also emit `limit` or `error`. Preview IDs are null. The default
+limits are three simultaneous sessions per process, nine minutes per session
+including pauses, and 20 seconds without audio unless paused.
+
+## Tests and checks
+
+Run each block from the repository root. Activate the Python environment first.
+
+```sh
+python -m unittest speech_engine.test_audio
+cd backend
+python -m pytest -q
+python manage.py check
 ```
-cd backend && python -m pytest
-cd frontend && npm test
+
+```sh
+cd frontend
+npm test
+npm run lint
+npm run build
 ```
 
-Backend tests use SQLite unless `TEST_DATABASE_URL` is set.
+The engine tests compare streaming frames with an offline reference across
+arbitrary splits, silence and short tails. Django tests cover history, access,
+session isolation, pause, limits and shutdown. Frontend tests cover microphone
+gain, chunk timing, partial audio and recorder state. Backend tests use SQLite
+unless `TEST_DATABASE_URL` is set.
 
-## Deploy (Render + Neon)
+## Deployment target
 
-1. Create a Neon database and copy its **direct** (non-pooled) connection string.
-2. Create a Render web service from this repository using the Dockerfile.
-3. Set `DATABASE_URL`, `SECRET_KEY` and `APP_PASSCODE`; leave `DEBUG`
-   unset. Set the health check path to `/api/health`.
+The Dockerfile builds the React app and packages Django, Uvicorn and the local
+extractor. For Render, configure the production settings above, use a direct
+Neon PostgreSQL connection for `DATABASE_URL` and set the health check to
+`/api/health`. Use HTTPS for microphone access outside localhost. Start with
+one instance because the session counter is process-local.
 
-Run one instance: the limit on simultaneous recordings is kept in memory.
+The Docker build, PostgreSQL and hosted deployment still need verification.
 
-## Limitations
+## Next steps
 
-<!-- Previous Gemini limitations
-- Transcription uses Gemini's hosted API. On the free tier, Google may use the content to
-  improve its products, so do not record anything sensitive.
-- On the free tier the second pass is limited to 3 requests a minute and 25 a day (as of
-  November 2026), so only recordings up to about 2-3 minutes get it.
-- Segment times are approximate; they are measured from the audio sent.
--->
+The audio replay milestone is complete. The next milestone is a versioned
+dataset manifest, speaker-separated splits, bilingual text conventions and a
+tokenizer trained only on training transcripts. Model training, streaming
+decoding and automatic transcript saving are still ahead.
 
-- "Read aloud" uses the browser's voices, so Hindi depends on the device, and Hindi written
-  in Roman letters is read with an English voice.
-- Access is one shared passcode; there are no user accounts.
+See the [streaming ASR plan](docs/STREAMING_ASR_PLAN.md) and
+[free cloud setup](docs/FREE_CLOUD_SETUP.md). Keep private audio under
+`samples/` and datasets, checkpoints and run logs under `asr_artifacts/`.
+Both directories are excluded from Git and the Docker build context.

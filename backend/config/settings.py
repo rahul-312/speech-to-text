@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 import dj_database_url
@@ -7,6 +8,8 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = BASE_DIR.parent
+# manage.py and uvicorn run from backend/, alongside the speech_engine package.
+sys.path.append(str(PROJECT_DIR))
 FRONTEND_DIST = PROJECT_DIR / "frontend" / "dist"
 load_dotenv(PROJECT_DIR / ".env")
 
@@ -103,6 +106,7 @@ SPECTACULAR_SETTINGS = {"TITLE": "Speech to Text API", "VERSION": "1.0.0"}
 SCRIPT_TIMEOUT_SECONDS = 15
 # Keep the original recording cap as a resource limit.
 MAX_RECORDING_MS = 9 * 60 * 1000
+ENABLE_FEATURE_PREVIEW = os.getenv("ENABLE_FEATURE_PREVIEW", "1") == "1"
 MAX_CONCURRENT_RECORDINGS = 3
 AUDIO_IDLE_SECONDS = 20
 FLUSH_IDLE_SECONDS = 2.5

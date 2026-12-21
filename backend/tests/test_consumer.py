@@ -64,10 +64,10 @@ def engine(monkeypatch, settings):
     return holder
 
 
-async def start(passcode="secret"):
+async def start(passcode="secret", **options):
     ws = WebsocketCommunicator(TranscribeConsumer.as_asgi(), "/ws/transcribe")
     assert (await ws.connect())[0]
-    await ws.send_json_to({"type": "start", "passcode": passcode, "title": "T"})
+    await ws.send_json_to({"type": "start", "passcode": passcode, "title": "T", **options})
     return ws
 
 
@@ -103,6 +103,86 @@ async def test_disabled_engine_creates_no_recording(settings):
     await ws.disconnect()
     assert await Transcription.objects.acount() == 0
     assert TranscribeConsumer.active == 0
+
+
+async def test_preview_isolated_streams_stop_and_disconnect(settings):
+    settings.ENABLE_FEATURE_PREVIEW = True
+    settings.APP_PASSCODE = "secret"
+    first = await start(mode="features")
+    second = await start(mode="features")
+    for ws in (first, second):
+        assert (await until(ws, "ready"))[-1]["id"] is None
+    await first.send_to(bytes_data=CHUNK)
+    event = await first.receive_json_from()
+    assert event["type"] == "features"
+    assert event["samples"] == 1600 and event["frames"] == 8
+    assert len(event["bands"]) == 80 and max(event["bands"]) < -20
+    await second.send_to(bytes_data=b"\xff\x7f" * 400)
+    other = await second.receive_json_from()
+    assert other["samples"] == 400 and other["frames"] == 1
+    assert max(other["bands"]) > 0
+    await second.disconnect()
+    await first.send_to(bytes_data=b"\x01\x00")
+    await first.send_json_to({"type": "stop"})
+    events = await until(first, "done")
+    assert [e["frames"] for e in events[:-1]] == [8, 9]
+    assert events[-2]["samples"] == 1601
+    assert events[-1]["status"] == "completed"
+    assert await first.receive_nothing(timeout=0.05)
+    await first.disconnect()
+    assert await Transcription.objects.acount() == 0
+    assert TranscribeConsumer.active == 0
+
+
+async def test_preview_pause_resumes_without_silence(settings):
+    settings.APP_PASSCODE = "secret"
+    settings.ENABLE_FEATURE_PREVIEW = True
+    settings.AUDIO_IDLE_SECONDS = 0.1
+    ws = await start(mode="features")
+    await until(ws, "ready")
+    await ws.send_to(bytes_data=CHUNK)
+    await ws.send_json_to({"type": "pause"})
+    await until(ws, "features")
+    assert await ws.receive_nothing(timeout=0.2)
+    await ws.send_to(bytes_data=CHUNK)
+    assert (await ws.receive_json_from())["samples"] == 3200
+    await ws.send_json_to({"type": "pause"})
+    await ws.send_json_to({"type": "stop"})
+    assert (await until(ws, "done"))[-1]["status"] == "completed"
+    await ws.disconnect()
+
+
+async def test_preview_closes_if_client_does_not_disconnect(settings, monkeypatch):
+    settings.APP_PASSCODE = "secret"
+    settings.ENABLE_FEATURE_PREVIEW = True
+    monkeypatch.setattr("transcriptions.consumers.PREVIEW_CLOSE_TIMEOUT", 0.05)
+    ws = await start(mode="features")
+    await until(ws, "ready")
+    await ws.send_json_to({"type": "stop"})
+    await until(ws, "done")
+    assert (await ws.receive_output())["type"] == "websocket.close"
+    await ws.disconnect()
+
+
+async def test_preview_access_and_limit(settings):
+    settings.APP_PASSCODE = "secret"
+    settings.ENABLE_FEATURE_PREVIEW = False
+    ws = await start(mode="features")
+    assert (await ws.receive_output())["type"] == "websocket.send"
+    assert (await ws.receive_output())["code"] == 4403
+    await ws.disconnect()
+    settings.ENABLE_FEATURE_PREVIEW = True
+    ws = await start("wrong", mode="features")
+    assert (await ws.receive_json_from())["code"] == "passcode"
+    await ws.disconnect()
+    settings.MAX_RECORDING_MS = 50
+    ws = await start(mode="features")
+    await until(ws, "ready")
+    await ws.send_to(bytes_data=CHUNK)
+    events = await until(ws, "done")
+    assert [e["type"] for e in events] == ["features", "limit", "features", "done"]
+    assert events[-2]["samples"] == 800
+    await ws.disconnect()
 
 
 async def test_bad_passcode(engine):

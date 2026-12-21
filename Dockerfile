@@ -9,7 +9,9 @@ FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
+COPY speech_engine/requirements.txt speech_engine/
 RUN pip install --no-cache-dir -r requirements.txt
+COPY speech_engine/*.py speech_engine/
 COPY backend/ backend/
 COPY --from=web /web/dist frontend/dist
 WORKDIR /app/backend

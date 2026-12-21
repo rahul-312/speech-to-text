@@ -11,6 +11,7 @@ from django.utils import timezone
 
 # from . import polish, scripts
 from . import transcriber
+from .feature_preview import FeaturePreview
 from .models import Segment, Transcription
 from .permissions import passcode_ok
 
@@ -20,19 +21,23 @@ BYTES_PER_MS = 32  # 16 kHz * 16-bit mono
 MAX_CHUNK_BYTES = 64_000
 QUEUE_SIZE = 200  # about 20 s of 100 ms chunks
 STOP = object()
+PAUSE = object()
 ABORT = object()
+PREVIEW_CLOSE_TIMEOUT = 2.0
 
 
 class TranscribeConsumer(AsyncWebsocketConsumer):
     """Client: start(JSON), audio(binary), stop(JSON).
-    Server: ready, interim, final, limit, error, done."""
+    Server: ready, features (preview) or interim/final, limit, error, done."""
 
     active = 0  # single process, so a class counter is enough
 
     async def connect(self):
         self.runner = None
+        self.preview = False
         self.queue = asyncio.Queue(QUEUE_SIZE)
         self.disconnected = False
+        self.peer_closed = asyncio.Event()
         self.stopping = False
         await self.accept()
 
@@ -51,11 +56,18 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
         elif kind == "stop" and self.runner and not self.stopping:
             self.stopping = True
             await self.queue.put(STOP)
+        elif kind == "pause" and self.preview and not self.stopping:
+            await self.queue.put(PAUSE)
 
     async def _on_start(self, message):
         if not passcode_ok(message.get("passcode", "")):
             await self._emit("error", message="Invalid passcode", code="passcode")
             await self.close(code=4401)
+            return
+        preview = message.get("mode") == "features"
+        if preview and not settings.ENABLE_FEATURE_PREVIEW:
+            await self._emit("error", message="Microphone testing is disabled.")
+            await self.close(code=4403)
             return
         cls = TranscribeConsumer
         if cls.active >= settings.MAX_CONCURRENT_RECORDINGS:
@@ -63,7 +75,10 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
             await self.close(code=4429)
             return
         cls.active += 1
-        self.runner = asyncio.create_task(self._run(message.get("title")))
+        self.preview = preview
+        self.runner = asyncio.create_task(
+            self._preview() if preview else self._run(message.get("title"))
+        )
 
     async def _on_audio(self, data):
         if self.runner is None or self.stopping or self.runner.done():
@@ -80,12 +95,37 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
 
     async def disconnect(self, code):
         self.disconnected = True
+        self.peer_closed.set()
         if self.runner and not self.runner.done():
             # Flush and save rather than cancel, so finalized words are kept.
             if not self.stopping:
                 self.stopping = True
                 await self.queue.put(ABORT)
             await self.runner
+
+    async def _preview(self):
+        completed = False
+        try:
+            engine = FeaturePreview(self._emit)
+            await self._emit("ready", id=None, max_ms=settings.MAX_RECORDING_MS)
+            clean = await self._pump(engine)
+            await self._emit("done", id=None, status="completed" if clean else "interrupted")
+            completed = True
+        except Exception:
+            log.exception("Audio preview failed")
+            await self._emit("error", message="Audio processing failed.")
+        finally:
+            self.stopping = True
+            TranscribeConsumer.active -= 1
+        if completed and not self.disconnected:
+            # Daphne aborts TCP after a server-initiated close on Windows.
+            # Let the client close after receiving the final feature update.
+            try:
+                await asyncio.wait_for(self.peer_closed.wait(), PREVIEW_CLOSE_TIMEOUT)
+            except TimeoutError:
+                pass
+        if not self.disconnected:
+            await self.close()
 
     async def _run(self, title):
         self.audio_ms = 0
@@ -155,12 +195,19 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
 
     async def _pump(self, engine) -> bool:
         deadline = asyncio.get_running_loop().time() + settings.MAX_RECORDING_MS / 1000
+        remaining = settings.MAX_RECORDING_MS * BYTES_PER_MS
         clean = True
+        paused = False
         while True:
+            now = asyncio.get_running_loop().time()
+            idle = now + settings.AUDIO_IDLE_SECONDS
             try:
-                async with asyncio.timeout(settings.AUDIO_IDLE_SECONDS):
+                async with asyncio.timeout_at(deadline if paused else min(idle, deadline)):
                     item = await self.queue.get()
             except TimeoutError:
+                if paused or deadline <= idle:
+                    await self._emit("limit")
+                    break
                 await self._emit("error", message="No audio received")
                 clean = False
                 break
@@ -169,11 +216,16 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
             if item is ABORT:
                 clean = False
                 break
+            paused = item is PAUSE
+            if paused:
+                continue
+            item = item[:remaining]
             await engine.send(item)
+            remaining -= len(item)
 #             self.audio += item
-            self.audio_ms += len(item) // BYTES_PER_MS
+            self.audio_ms = settings.MAX_RECORDING_MS - remaining // BYTES_PER_MS
             if (
-                self.audio_ms >= settings.MAX_RECORDING_MS
+                not remaining
                 or asyncio.get_running_loop().time() >= deadline
             ):
                 await self._emit("limit")
