@@ -2,7 +2,7 @@
 
 A work in progress toward real-time Hindi, English and Hinglish transcription.
 **The app can record, play back and analyze audio. It does not recognize words yet.**
-The previous Gemini integration is disabled. The current preview uses our own
+The Gemini integration has been removed. The current preview uses our own
 NumPy feature extractor and requires no transcription API key or model weights.
 
 [Audio specifications](#audio-specifications) · [Performance](#performance) · [Run locally](#run-locally) · [API](#api)
@@ -42,6 +42,18 @@ previews. Existing transcripts remain available.
 
 Exact dependencies are in [backend requirements](requirements.txt),
 [engine requirements](speech_engine/requirements.txt) and the [frontend lockfile](frontend/package-lock.json).
+
+## Code organization
+
+| Change | Start here |
+| --- | --- |
+| Shared sample rate, chunk duration or Mel bin count | [format.json](speech_engine/format.json) feeds [Python](speech_engine/config.py) and [TypeScript](frontend/src/audio/format.ts). Rebuild the frontend and restart Django after changes. |
+| Feature calculation or framing | [audio.py](speech_engine/audio.py) runs independently of Django. Create one `FeatureStream` per recording and call `finish()` after the last chunk. |
+| Capture, playback or transport | [useRecorder](frontend/src/useRecorder.ts) coordinates [microphone capture](frontend/src/audio/microphone.ts), [WAV replay](frontend/src/replay.ts) and the [preview socket](frontend/src/audio/previewSocket.ts). |
+| Audio UI | [Record](frontend/src/pages/Record.tsx) composes [WavInput](frontend/src/components/WavInput.tsx) and [FeaturePanel](frontend/src/components/FeaturePanel.tsx). |
+| WebSocket messages and limits | [consumers.py](backend/transcriptions/consumers.py) handles authentication and socket lifecycle. [session.py](backend/transcriptions/session.py) owns buffering, pause, Stop and timeouts. |
+| Preview or future recognition | [feature_preview.py](backend/transcriptions/feature_preview.py) sends temporary summaries. Implement the [recognizer interface](backend/transcriptions/transcriber.py) to use [recognition.py](backend/transcriptions/recognition.py) for interim events and saved segments. |
+| History | [DRF views](backend/transcriptions/views.py) and [serializers](backend/transcriptions/serializers.py) handle saved text independently of recording. |
 
 ## Audio specifications
 

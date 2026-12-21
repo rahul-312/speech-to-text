@@ -1,3 +1,5 @@
+import { getPasscode, requestPasscode } from './passcode'
+
 export type Status = 'recording' | 'completed' | 'interrupted'
 export interface Segment {
   id: number
@@ -26,10 +28,6 @@ export class ApiError extends Error {
   }
 }
 
-const KEY = 'stt-passcode'
-export const getPasscode = () => sessionStorage.getItem(KEY) ?? ''
-export const setPasscode = (value: string) => sessionStorage.setItem(KEY, value)
-
 async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const res = await fetch(`/api/${path}`, {
     method,
@@ -40,7 +38,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  if (res.status === 403) window.dispatchEvent(new Event('passcode-required'))
+  if (res.status === 403) requestPasscode()
   if (!res.ok) {
     const data = await res.json().catch(() => null)
     const first = data && Object.values(data).flat()[0]
@@ -62,9 +60,4 @@ export const api = {
     request<Segment>(`transcriptions/${id}/segments/${segment}`, 'PATCH', { text }),
   removeSegment: (id: string, segment: number) =>
     request<void>(`transcriptions/${id}/segments/${segment}`, 'DELETE'),
-}
-
-export const clock = (ms: number) => {
-  const s = Math.floor(ms / 1000)
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }

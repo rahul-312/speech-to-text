@@ -11,7 +11,15 @@ from time import perf_counter_ns
 
 import numpy as np
 
-from speech_engine.audio import BINS, HOP, RATE, WINDOW, FeatureStream
+from speech_engine.audio import FeatureStream
+from speech_engine.config import (
+    BINS,
+    HOP,
+    RATE,
+    SAMPLE_BYTES,
+    SAMPLES_PER_CHUNK,
+    WINDOW,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs" / "performance"
@@ -34,7 +42,7 @@ def measure(chunks):
     tail = stream.finish()
     flush = perf_counter_ns() - start
     frames += len(tail)
-    samples = sum(map(len, chunks)) // 2
+    samples = sum(map(len, chunks)) // SAMPLE_BYTES
     expected = 1 + max(0, (samples - WINDOW + HOP - 1) // HOP)
     if frames != expected or tail.shape[1] != BINS:
         raise ValueError(f"Incorrect output for {samples} samples")
@@ -44,7 +52,7 @@ def measure(chunks):
 def benchmark():
     # Repeat the same seeded second of synthetic PCM for every run.
     pcm = np.random.default_rng(42).integers(-8000, 8001, RATE, dtype="<i2").tobytes()
-    size = RATE // 10 * 2
+    size = SAMPLES_PER_CHUNK * SAMPLE_BYTES
     second = [pcm[i : i + size] for i in range(0, len(pcm), size)]
     measure(second * 2)
     for seconds in DURATIONS:

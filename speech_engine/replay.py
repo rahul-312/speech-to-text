@@ -4,20 +4,25 @@ import argparse
 import time
 import wave
 
-from .audio import RATE, FeatureStream
+from .audio import FeatureStream
+from .config import RATE, SAMPLE_BYTES, SAMPLES_PER_CHUNK
 
 
 def replay(path: str, *, fast=False, verbose=False):
     with wave.open(path, "rb") as wav:
-        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, RATE):
+        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (
+            1,
+            SAMPLE_BYTES,
+            RATE,
+        ):
             raise ValueError("Expected mono 16 kHz 16-bit PCM WAV")
 
         stream = FeatureStream()
         samples = frames = messages = 0
         processing = 0.0
         start = time.perf_counter()
-        while pcm := wav.readframes(RATE // 10):
-            samples += len(pcm) // 2
+        while pcm := wav.readframes(SAMPLES_PER_CHUNK):
+            samples += len(pcm) // SAMPLE_BYTES
             deadline = start + samples / RATE
             delay = deadline - time.perf_counter()
             if not fast and delay > 0:

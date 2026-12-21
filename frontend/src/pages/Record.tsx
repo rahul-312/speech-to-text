@@ -1,48 +1,25 @@
-import { useEffect, useState } from 'react'
-import { decodeWav } from '../replay'
-import { clock } from '../api'
+import { useState } from 'react'
+import { BINS, RATE } from '../audio/format'
+import { FeaturePanel } from '../components/FeaturePanel'
+import { WavInput } from '../components/WavInput'
+import { clock } from '../clock'
 import { Mic, Square, Wave } from '../icons'
 import { useRecorder } from '../useRecorder'
 
 export default function Record() {
   const { state, reset, elapsed, level, start, stop, paused, togglePause, recording } = useRecorder()
   const [replay, setReplay] = useState(false)
-  const [file, setFile] = useState<File>()
   const [buffer, setBuffer] = useState<AudioBuffer>()
-  const [url, setUrl] = useState('')
-  const [error, setError] = useState('')
   const Icon = replay ? Wave : Mic
-
-  useEffect(() => {
-    if (!file) return
-    const src = URL.createObjectURL(file)
-    let cancelled = false
-    decodeWav(file).then(audio => {
-      if (!cancelled) {
-        setUrl(src)
-        setBuffer(audio)
-      }
-    }).catch(err => {
-      if (!cancelled) setError(err instanceof DOMException ? 'Unable to decode this WAV.' : err.message)
-    })
-    return () => {
-      cancelled = true
-      URL.revokeObjectURL(src)
-    }
-  }, [file])
-
-  function selectFile(next?: File) {
+  function clearFile() {
     reset()
-    setFile(next)
     setBuffer(undefined)
-    setUrl('')
-    setError('')
   }
   const { phase, features } = state
   const active = phase === 'recording' || phase === 'stopping'
   const locked = phase === 'connecting' || phase === 'stopping'
   const status = {
-    idle: !replay ? 'Ready to record' : !file || error ? 'Choose a WAV file' : buffer ? 'Ready to replay' : 'Loading WAV…',
+    idle: !replay ? 'Ready to record' : buffer ? 'Ready to replay' : 'Choose a WAV file',
     connecting: 'Connecting…',
     recording: replay ? (paused ? 'Paused' : 'Replaying audio') : features ? 'Receiving audio' : 'Waiting for audio…',
     stopping: 'Processing final samples…',
@@ -72,33 +49,20 @@ export default function Record() {
               className="cursor-pointer rounded-lg py-2 font-semibold text-muted aria-pressed:bg-accent aria-pressed:text-white disabled:cursor-default"
               onClick={() => {
                 if (replay === Boolean(index)) return
-                selectFile()
+                clearFile()
                 setReplay(Boolean(index))
               }}>{label}</button>
           ))}
         </div>
         {replay && (
-          <div className="mb-5 space-y-3">
-            <input aria-label="Choose WAV file" type="file" accept=".wav,audio/wav,audio/x-wav"
-              className="w-full text-sm file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-line file:px-4 file:py-2 file:font-semibold"
-              disabled={active || locked} onChange={e => selectFile(e.target.files?.[0])} />
-            {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-            {buffer && !active && !locked && (
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-sm text-muted">Play locally</span>
-                <audio className="h-10 min-w-0 flex-1 basis-52" aria-label="Play locally" controls src={url} />
-              </div>
-            )}
-            {buffer && <progress aria-label="Replay progress" className="block h-2 w-full accent-accent"
-              value={elapsed} max={buffer.duration * 1000} />}
-            <p className="text-xs text-muted">Up to 100 MiB. The 9-minute session limit includes pauses.</p>
-          </div>
+          <WavInput busy={active || locked} elapsed={elapsed} onSelect={clearFile}
+            buffer={buffer} onDecoded={setBuffer} />
         )}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p role="status" className="font-semibold">{status}</p>
             <p className="text-sm tabular-nums text-muted">
-              {active || buffer ? `${clock(elapsed)} / ${clock(buffer ? buffer.duration * 1000 : state.maxMs)}` : '16 kHz mono · 80 Mel bands'}
+              {active || buffer ? `${clock(elapsed)} / ${clock(buffer ? buffer.duration * 1000 : state.maxMs)}` : `${RATE / 1000} kHz mono · ${BINS} Mel bands`}
             </p>
           </div>
           <div className="flex gap-2">
@@ -124,25 +88,7 @@ export default function Record() {
         )}
         {state.error && <p role="alert" className="mb-3 text-sm text-danger">{state.error}</p>}
         {state.limited && <p role="status">Reached the {clock(state.maxMs)} limit.</p>}
-        <section aria-label="Server audio features" className="rounded-2xl bg-paper p-5">
-          <h2 className="font-semibold">Mel spectrum</h2>
-          <div aria-hidden="true" className="mt-4 flex h-32 items-end gap-px">
-            {Array.from({ length: 80 }, (_, i) => (
-              <div key={i} className="flex-1 rounded-t bg-accent transition-[height] duration-100"
-                style={{ height: `${Math.max(2, Math.min(100, ((features?.bands[i] ?? -23) + 23) * 3))}%` }} />
-            ))}
-          </div>
-          <div className="mt-1 flex justify-between text-xs text-muted"><span>Low frequency</span><span>High frequency</span></div>
-          <dl className="mt-5 grid grid-cols-3 gap-2 border-t border-line pt-4 text-sm text-muted">
-            {[
-              ['Audio processed', ((features?.samples ?? 0) / 16000).toFixed(2) + ' s'],
-              ['Feature frames', features?.frames ?? 0],
-              ['Compute time', (features?.compute_ms ?? 0).toFixed(2) + ' ms'],
-            ].map(([label, value]) => (
-              <div key={label}><dt>{label}</dt><dd className="font-semibold tabular-nums text-ink sm:text-xl">{value}</dd></div>
-            ))}
-          </dl>
-        </section>
+        <FeaturePanel features={features} />
       </div>
       <p className="mt-4 text-center text-sm text-muted">Speech recognition is still in development.</p>
     </>

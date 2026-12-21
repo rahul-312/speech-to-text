@@ -2,6 +2,7 @@ import asyncio
 from time import perf_counter
 
 from speech_engine.audio import FeatureStream
+from speech_engine.config import SAMPLE_BYTES
 
 
 class FeaturePreview:
@@ -24,7 +25,7 @@ class FeaturePreview:
             self.bands = batch.max(axis=0).tolist()
 
     async def send(self, pcm):
-        self.samples += len(pcm) // 2
+        self.samples += len(pcm) // SAMPLE_BYTES
         await self._update(pcm)
 
     async def finish(self):

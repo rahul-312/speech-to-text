@@ -2,11 +2,7 @@
 
 import numpy as np
 
-RATE = 16_000
-WINDOW = 400
-HOP = 160
-FFT_SIZE = 512
-BINS = 80
+from .config import BINS, FFT_SIZE, HOP, RATE, SAMPLE_BYTES, WINDOW
 
 
 def _mel_filters():
@@ -39,26 +35,26 @@ class FeatureStream:
         if self._closed:
             raise RuntimeError("Recording already finished")
         data = self._pending + pcm
-        if len(data) < 2 * WINDOW:
+        if len(data) < SAMPLE_BYTES * WINDOW:
             self._pending = data
             return np.empty((0, BINS), dtype=np.float32)
 
         # An input boundary can even split the two bytes of one sample.
-        samples = np.frombuffer(data, dtype="<i2", count=len(data) // 2)
+        samples = np.frombuffer(data, dtype="<i2", count=len(data) // SAMPLE_BYTES)
         frames = np.lib.stride_tricks.sliding_window_view(samples, WINDOW)[::HOP]
-        self._pending = data[2 * HOP * len(frames) :]
+        self._pending = data[SAMPLE_BYTES * HOP * len(frames) :]
         self._has_frames = True
         return log_mel(frames)
 
     def finish(self) -> np.ndarray:
         """Right-pad once only if some samples have never appeared in a frame."""
-        if len(self._pending) % 2:
+        if len(self._pending) % SAMPLE_BYTES:
             raise ValueError("Incomplete PCM16 sample")
         overlap = WINDOW - HOP if self._has_frames else 0
         tail = self._pending
         self._pending = b""
         self._closed = True
-        if len(tail) <= 2 * overlap:
+        if len(tail) <= SAMPLE_BYTES * overlap:
             return np.empty((0, BINS), dtype=np.float32)
-        frame = np.frombuffer(tail.ljust(2 * WINDOW, b"\0"), dtype="<i2")
+        frame = np.frombuffer(tail.ljust(SAMPLE_BYTES * WINDOW, b"\0"), dtype="<i2")
         return log_mel(frame[None, :])

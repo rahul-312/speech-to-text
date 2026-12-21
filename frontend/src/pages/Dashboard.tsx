@@ -2,7 +2,8 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { api, clock } from '../api'
+import { api } from '../api'
+import { clock } from '../clock'
 
 export default function Dashboard() {
   const [input, setInput] = useState('')

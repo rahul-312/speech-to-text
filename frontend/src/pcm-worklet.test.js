@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { RATE, CHUNK } from './audio/format'
 import { expect, test } from 'vitest'
 
 test('quiet audio stays quiet around loud speech and Stop preserves the tail', () => {
@@ -10,7 +11,7 @@ test('quiet audio stays quiet around loud speech and Stop preserves the tail', (
     AudioWorkletProcessor: class {
       port = { postMessage: message => messages.push(message) }
     },
-    registerProcessor: (_, Worklet) => { mic = new Worklet() },
+    registerProcessor: (_, Worklet) => { mic = new Worklet({ processorOptions: { rate: RATE, chunk: CHUNK } }) },
   })
   for (const level of [0.005, 0.005, 0.2, 0.005, 0]) {
     mic.process([[new Float32Array(4800).fill(level)]])

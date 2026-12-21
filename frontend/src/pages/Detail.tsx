@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, clock } from '../api'
+import { api } from '../api'
+import { clock } from '../clock'
 import { speak, stopSpeaking } from '../speech'
 
 function Editable({ value, label, multiline, onSave }: {

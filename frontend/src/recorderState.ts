@@ -1,5 +1,7 @@
+import { MAX_SECONDS } from './audio/format'
+
 export type Phase = 'idle' | 'connecting' | 'recording' | 'stopping' | 'done'
-type Features = { type: 'features'; samples: number; frames: number; compute_ms: number; bands: number[] }
+export type Features = { type: 'features'; samples: number; frames: number; compute_ms: number; bands: number[] }
 export interface RecorderState {
   features: Features | null
   phase: Phase
@@ -8,7 +10,6 @@ export interface RecorderState {
   finals: { id: number; text: string }[]
   interim: string
   limited: boolean
-  polishing: boolean
   interrupted: boolean
   error: string | null
 }
@@ -18,8 +19,6 @@ export type ServerEvent =
   | { type: 'interim'; text: string }
   | { type: 'final'; segment: { id: number; seq: number; text: string } }
   | { type: 'limit' }
-  | { type: 'polishing' }
-  | { type: 'polished'; segments: { id: number; text: string }[] }
   | { type: 'error'; message: string; code?: string }
   | { type: 'done'; id: string | null; status: string }
 export type Action =
@@ -31,8 +30,8 @@ export type Action =
 
 export const initial: RecorderState = {
   features: null,
-  phase: 'idle', id: null, maxMs: 540_000, finals: [], interim: '',
-  limited: false, polishing: false, interrupted: false, error: null,
+  phase: 'idle', id: null, maxMs: MAX_SECONDS * 1000, finals: [], interim: '',
+  limited: false, interrupted: false, error: null,
 }
 
 export function reducer(s: RecorderState, a: Action): RecorderState {
@@ -45,15 +44,12 @@ export function reducer(s: RecorderState, a: Action): RecorderState {
     case 'final': return { ...s, interim: '', finals: [...s.finals, a.segment] }
     case 'stopping': return s.phase === 'recording' ? { ...s, phase: 'stopping' } : s
     case 'limit': return { ...s, limited: true, phase: 'stopping' }
-    case 'polishing': return { ...s, phase: 'stopping', interim: '', polishing: true }
-    case 'polished': return { ...s, finals: a.segments, polishing: false }
     case 'error': return { ...s, error: a.message }
-    case 'done': return { ...s, phase: 'done', interim: '', polishing: false, interrupted: a.status !== 'completed' }
+    case 'done': return { ...s, phase: 'done', interim: '', interrupted: a.status !== 'completed' }
     case 'closed':
       if (s.phase === 'done') return s
       return {
         ...s,
-        polishing: false,
         phase: s.phase === 'connecting' ? 'idle' : 'done',
         interrupted: s.phase !== 'connecting',
         error: s.error ?? 'Connection lost.',

@@ -1,5 +1,4 @@
-const RATE = 16000
-const CHUNK = 1600
+import { RATE, CHUNK, MAX_SECONDS, samplesToMs } from './audio/format'
 
 export async function decodeWav(file: File) {
   if (file.size > 100 * 1024 * 1024) throw new Error('Choose a WAV under 100 MiB.')
@@ -8,7 +7,7 @@ export async function decodeWav(file: File) {
   if (!header.startsWith('RIFF') || !header.endsWith('WAVE')) throw new Error('Choose a WAV file.')
   const context = new OfflineAudioContext(1, 1, RATE)
   const decoded = await context.decodeAudioData(bytes)
-  if (!decoded.length || decoded.duration > 540) throw new Error('Choose a non-empty WAV up to 9 minutes long.')
+  if (!decoded.length || decoded.duration > MAX_SECONDS) throw new Error(`Choose a non-empty WAV up to ${MAX_SECONDS / 60} minutes long.`)
   if (decoded.numberOfChannels === 1) return decoded
   const mono = context.createBuffer(1, decoded.length, RATE)
   const output = mono.getChannelData(0)
@@ -33,20 +32,26 @@ export function chunkSender(samples: Float32Array, send: (pcm: ArrayBuffer) => v
       send(pcm.buffer)
       offset += count
     }
-    return end / 16
+    return samplesToMs(end)
   }
 }
 
-export function playReplay(ctx: AudioContext, buffer: AudioBuffer, ws: WebSocket,
-  progress: (ms: number) => void, stopping: () => void) {
+interface ReplayEvents {
+  audio: (pcm: ArrayBuffer) => void
+  progress: (ms: number) => void
+  pause: () => void
+  finish: () => void
+}
+
+export function playReplay(ctx: AudioContext, buffer: AudioBuffer, events: ReplayEvents) {
   const source = ctx.createBufferSource()
   source.buffer = buffer
   source.connect(ctx.destination)
-  const advance = chunkSender(buffer.getChannelData(0), pcm => ws.send(pcm))
+  const advance = chunkSender(buffer.getChannelData(0), events.audio)
   const start = ctx.currentTime
   let finished = false
   const tick = () => {
-    if (ws.readyState === WebSocket.OPEN) progress(advance(ctx.currentTime - start))
+    if (!finished) events.progress(advance(ctx.currentTime - start))
   }
   const timer = window.setInterval(tick, 50)
   function dispose() {
@@ -58,11 +63,8 @@ export function playReplay(ctx: AudioContext, buffer: AudioBuffer, ws: WebSocket
   function finish(seconds: number) {
     if (finished) return
     dispose()
-    stopping()
-    if (ws.readyState === WebSocket.OPEN) {
-      progress(advance(seconds, true))
-      ws.send(JSON.stringify({ type: 'stop' }))
-    }
+    events.progress(advance(seconds, true))
+    events.finish()
   }
   source.onended = () => finish(Infinity)
   source.start(start)
@@ -71,9 +73,9 @@ export function playReplay(ctx: AudioContext, buffer: AudioBuffer, ws: WebSocket
     stop: () => finish(ctx.currentTime - start),
     pause: async () => {
       await ctx.suspend()
-      if (finished || ws.readyState !== WebSocket.OPEN) return
+      if (finished) return
       tick()
-      ws.send(JSON.stringify({ type: 'pause' }))
+      events.pause()
     },
     resume: () => ctx.resume(),
   }

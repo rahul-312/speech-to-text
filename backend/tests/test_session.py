@@ -1,0 +1,69 @@
+"""Exercise buffering independently of Channels, the database and a recognizer."""
+
+from unittest.mock import AsyncMock, call
+
+import pytest
+from speech_engine.config import BYTES_PER_MS
+
+from transcriptions.session import MAX_CHUNK_BYTES, AudioSession
+
+
+@pytest.mark.parametrize(
+    "invalid", [b"", b"x", bytes(MAX_CHUNK_BYTES + 2)], ids=["empty", "odd", "large"]
+)
+async def test_bad_chunks_do_not_reach_the_sink(invalid):
+    emit, sink = AsyncMock(), AsyncMock()
+    session = AudioSession(emit)
+    await session.push(invalid)
+    await session.stop()
+    assert await session.pump(sink)
+    emit.assert_awaited_once_with("error", message="Invalid audio chunk")
+    sink.send.assert_not_awaited()
+    sink.finish.assert_awaited_once()
+
+
+async def test_overflow_can_abort_without_waiting_for_a_reader(monkeypatch):
+    monkeypatch.setattr("transcriptions.session.QUEUE_SIZE", 1)
+    emit, sink = AsyncMock(), AsyncMock()
+    session = AudioSession(emit)
+    await session.push(b"12")
+    await session.push(b"34")
+    assert session.stopping
+    assert not await session.pump(sink)
+    sink.send.assert_awaited_once_with(b"12")
+    emit.assert_awaited_once_with("error", message="Audio processing fell too far behind")
+    sink.finish.assert_awaited_once()
+
+
+async def test_stop_drains_accepted_audio_only_once():
+    sink = AsyncMock()
+    session = AudioSession(AsyncMock())
+    await session.push(b"12")
+    await session.pause()
+    await session.push(bytes(BYTES_PER_MS - 2))
+    await session.stop()
+    await session.stop(abort=True)
+    await session.push(b"34")
+    assert await session.pump(sink)
+    assert sink.send.await_args_list == [call(b"12"), call(bytes(BYTES_PER_MS - 2))]
+    assert session.audio_ms == 1
+    sink.finish.assert_awaited_once()
+
+
+async def test_idle_session_is_interrupted(settings):
+    settings.AUDIO_IDLE_SECONDS = 0.01
+    emit, sink = AsyncMock(), AsyncMock()
+    session = AudioSession(emit)
+    assert not await session.pump(sink)
+    emit.assert_awaited_once_with("error", message="No audio received")
+    sink.finish.assert_awaited_once()
+
+
+async def test_pause_does_not_bypass_wall_clock_limit(settings):
+    settings.MAX_RECORDING_MS = 20
+    emit, sink = AsyncMock(), AsyncMock()
+    session = AudioSession(emit)
+    await session.pause()
+    assert await session.pump(sink)
+    emit.assert_awaited_once_with("limit")
+    sink.finish.assert_awaited_once()

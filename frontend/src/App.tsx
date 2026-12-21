@@ -2,7 +2,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, NavLink, Route, Routes } from 'react-router-dom'
-import { api, setPasscode } from './api'
+import { api } from './api'
+import { PASSCODE_REQUIRED, setPasscode } from './passcode'
 import { Clock, Mic, Wave, Waves } from './icons'
 import Dashboard from './pages/Dashboard'
 import Detail from './pages/Detail'
@@ -38,9 +39,9 @@ export default function App() {
   const queries = useQueryClient()
   useEffect(() => {
     const lock = () => setLocked(true)
-    window.addEventListener('passcode-required', lock)
+    window.addEventListener(PASSCODE_REQUIRED, lock)
     api.list('', 1).catch(() => {}) // asks for the passcode up front, before recording
-    return () => window.removeEventListener('passcode-required', lock)
+    return () => window.removeEventListener(PASSCODE_REQUIRED, lock)
   }, [])
   const tab = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-2 border-b-2 px-3 py-5 text-sm sm:px-6 ${isActive ? 'border-accent font-semibold text-accent' : 'border-transparent hover:text-accent'}`

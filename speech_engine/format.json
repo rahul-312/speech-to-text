@@ -1,0 +1,5 @@
+{
+  "sampleRate": 16000,
+  "chunkMs": 100,
+  "melBins": 80
+}

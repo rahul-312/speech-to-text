@@ -1,6 +1,6 @@
 # Free cloud setup for streaming speech recognition
 
-This is the default infrastructure plan for the [Hindi, English and Hinglish recognizer](STREAMING_ASR_PLAN.md). The spending target is ₹0. Train from random weights without pretrained models, an LLM or a transcription API. The Gemini adapter is commented out. Live recording stays paused until the independent engine is connected.
+This is the default infrastructure plan for the [Hindi, English and Hinglish recognizer](STREAMING_ASR_PLAN.md). The spending target is ₹0. Train from random weights without pretrained models, an LLM or a transcription API. Microphone capture and WAV replay use the local feature extractor. Word recognition will follow model training.
 
 The 4,000-hour target describes the amount of unique speech we want to use. Streaming lets us avoid buying a 2 TB drive. Free services cannot guarantee enough GPU time, bandwidth or persistent storage to finish training at that scale.
 

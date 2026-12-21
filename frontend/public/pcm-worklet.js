@@ -1,15 +1,13 @@
 // Convert to 16 kHz PCM without raising the room noise between words.
-const TARGET = 16000
-const CHUNK = 1600
 const SILENCE = new Float32Array(128)
 
 class PcmWorklet extends AudioWorkletProcessor {
-  constructor() {
+  constructor({ processorOptions }) {
     super()
-    this.ratio = sampleRate / TARGET
+    this.ratio = sampleRate / processorOptions.rate
     this.sum = 0
     this.weight = 0
-    this.out = new Int16Array(CHUNK)
+    this.out = new Int16Array(processorOptions.chunk)
     this.n = 0
     this.level = 0
     this.port.onmessage = () => {
@@ -39,7 +37,7 @@ class PcmWorklet extends AudioWorkletProcessor {
     const v = Math.max(-1, Math.min(1, value))
     this.level = Math.max(this.level, Math.abs(v))
     this.out[this.n++] = v < 0 ? v * 0x8000 : v * 0x7fff
-    if (this.n === CHUNK) this.emit()
+    if (this.n === this.out.length) this.emit()
   }
 
   emit() {
