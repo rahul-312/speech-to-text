@@ -1,5 +1,7 @@
 export type Phase = 'idle' | 'connecting' | 'recording' | 'stopping' | 'done'
+type Features = { type: 'features'; samples: number; frames: number; compute_ms: number; bands: number[] }
 export interface RecorderState {
+  features: Features | null
   phase: Phase
   id: string | null
   maxMs: number
@@ -11,28 +13,33 @@ export interface RecorderState {
   error: string | null
 }
 export type ServerEvent =
-  | { type: 'ready'; id: string; max_ms: number }
+  | Features
+  | { type: 'ready'; id: string | null; max_ms: number }
   | { type: 'interim'; text: string }
   | { type: 'final'; segment: { id: number; seq: number; text: string } }
   | { type: 'limit' }
   | { type: 'polishing' }
   | { type: 'polished'; segments: { id: number; text: string }[] }
   | { type: 'error'; message: string; code?: string }
-  | { type: 'done'; id: string; status: string }
+  | { type: 'done'; id: string | null; status: string }
 export type Action =
   | ServerEvent
   | { type: 'connect' }
+  | { type: 'reset' }
   | { type: 'stopping' }
   | { type: 'closed' }
 
 export const initial: RecorderState = {
+  features: null,
   phase: 'idle', id: null, maxMs: 540_000, finals: [], interim: '',
   limited: false, polishing: false, interrupted: false, error: null,
 }
 
 export function reducer(s: RecorderState, a: Action): RecorderState {
   switch (a.type) {
+    case 'reset': return initial
     case 'connect': return { ...initial, phase: 'connecting' }
+    case 'features': return { ...s, features: a }
     case 'ready': return { ...s, phase: 'recording', id: a.id, maxMs: a.max_ms }
     case 'interim': return { ...s, interim: a.text }
     case 'final': return { ...s, interim: '', finals: [...s.finals, a.segment] }
@@ -47,9 +54,9 @@ export function reducer(s: RecorderState, a: Action): RecorderState {
       return {
         ...s,
         polishing: false,
-        phase: s.id ? 'done' : 'idle',
-        interrupted: s.id !== null,
-        error: s.error ?? 'Connection lost. Finalized text was saved.',
+        phase: s.phase === 'connecting' ? 'idle' : 'done',
+        interrupted: s.phase !== 'connecting',
+        error: s.error ?? 'Connection lost.',
       }
   }
 }

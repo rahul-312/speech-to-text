@@ -9,6 +9,7 @@ backend/staticfiles/
 .pytest_cache/
 .ruff_cache/
 samples/
+asr_artifacts/
 # private working notes, not part of the submission
 docs/CONVERSATION.md
 CLAUDE.md
