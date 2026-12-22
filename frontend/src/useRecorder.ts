@@ -4,20 +4,7 @@ import { previewSocket } from './audio/previewSocket'
 import { playReplay } from './replay'
 import { initial, reducer } from './recorderState'
 
-interface Session {
-  ctx: AudioContext
-  socket?: ReturnType<typeof previewSocket>
-  mic?: Awaited<ReturnType<typeof capture>>
-  player?: ReturnType<typeof playReplay>
-}
-
-function release(session: Session, keep = false) {
-  const wav = session.mic?.dispose(keep)
-  session.player?.dispose()
-  session.player = session.mic = undefined
-  if (session.ctx.state !== 'closed') void session.ctx.close()
-  return wav
-}
+import { RecorderSession } from './audio/recorderSession'
 
 export function useRecorder() {
   const [state, dispatch] = useReducer(reducer, initial)
@@ -25,7 +12,7 @@ export function useRecorder() {
   const [level, setLevel] = useState(0)
   const [paused, setPaused] = useState(false)
   const [recording, setRecording] = useState('')
-  const current = useRef<Session | null>(null)
+  const current = useRef<RecorderSession | null>(null)
 
   useEffect(() => () => {
     if (recording) URL.revokeObjectURL(recording)
@@ -34,10 +21,7 @@ export function useRecorder() {
   function dispose() {
     const session = current.current
     current.current = null
-    if (session) {
-      release(session)
-      session.socket?.close()
-    }
+    session?.dispose()
   }
   useEffect(() => dispose, [])
 
@@ -53,22 +37,22 @@ export function useRecorder() {
   async function start(buffer?: AudioBuffer) {
     reset()
     dispatch({ type: 'connect' })
-    let session: Session | undefined
+    let session: RecorderSession | undefined
     try {
-      const live: Session = { ctx: new AudioContext() }
+      const live = new RecorderSession()
       session = current.current = live
       const active = () => current.current === live
       function finish() {
         if (!active()) return
         dispatch({ type: 'stopping' })
-        const wav = release(live, true)
+        const wav = live.release(true)
         if (wav) setRecording(URL.createObjectURL(wav))
         live.socket?.stop()
       }
       await live.ctx.resume()
       if (!active()) return
       if (!buffer) {
-        live.mic = await capture(live.ctx, {
+        const mic = await capture(live.ctx, {
           audio(pcm, ms, peak) {
             if (!active()) return
             live.socket?.audio(pcm)
@@ -76,8 +60,14 @@ export function useRecorder() {
             setLevel(peak)
           },
           finish,
+          failed(message) {
+            if (!active()) return
+            dispatch({ type: 'error', message })
+            finish()
+          },
         })
-        if (!active()) return void release(live)
+        if (!active()) return void mic?.dispose(false)
+        live.mic = mic
       }
       const socket = previewSocket(event => {
         if (!active()) return
@@ -88,12 +78,12 @@ export function useRecorder() {
           })
         }
         if (event.type === 'limit' || event.type === 'done') {
-          const wav = release(live, event.type === 'limit')
+          const wav = live.release(event.type === 'limit')
           if (wav) setRecording(URL.createObjectURL(wav))
         }
       }, () => {
         if (!active()) return
-        release(live)
+        live.release()
         current.current = null
         setLevel(0)
         dispatch({ type: 'closed' })
@@ -110,8 +100,7 @@ export function useRecorder() {
   function stop() {
     dispatch({ type: 'stopping' })
     setLevel(0)
-    current.current?.player?.stop()
-    current.current?.mic?.stop()
+    current.current?.stop()
   }
 
   async function togglePause() {

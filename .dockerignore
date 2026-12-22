@@ -8,3 +8,10 @@ asr_artifacts
 **/__pycache__
 frontend/dist
 *.sqlite3
+
+backend/staticfiles
+**/.pytest_cache
+**/.ruff_cache
+**/.env*
+
+.local/

@@ -44,5 +44,5 @@ Keep source audio at its original host where possible. Only store custom recordi
 
 - Export the chosen model to ONNX and compare it with PyTorch on identical recordings. Measure partial-text latency, finalization delay, peak RAM and sustained processing speed on the free CPU.
 - Test the model independently in Spaces. For the integrated demo, first try running inference with Django on Render if memory permits. Otherwise benchmark a protected inference service in Spaces, including network delay. Keep database credentials and access tokens server-side.
-- Verify passcode checks, partial and final transcripts, Stop, disconnect recovery and history CRUD. Confirm that the new engine makes zero Gemini calls and that audio stays out of application logs.
+- Verify Django login, cross-account isolation, shared recording capacity, partial and final transcripts, Stop, disconnect recovery and history CRUD. Confirm that the new engine makes zero Gemini calls and that audio stays out of application logs.
 - Test cold starts and session interruptions. Free hosting can sleep. If neither deployment meets real-time requirements, run the demo locally and document the measured limits.

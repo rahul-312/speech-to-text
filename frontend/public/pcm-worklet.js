@@ -4,25 +4,31 @@ const SILENCE = new Float32Array(128)
 class PcmWorklet extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super()
-    this.ratio = sampleRate / processorOptions.rate
+    // Integer ticks keep fractional ratios exact across render blocks.
+    this.inputTicks = processorOptions.rate
+    this.outputTicks = sampleRate
+    this.finished = false
     this.sum = 0
     this.weight = 0
     this.out = new Int16Array(processorOptions.chunk)
     this.n = 0
     this.level = 0
     this.port.onmessage = () => {
+      if (this.finished) return
+      this.finished = true
       if (this.n) this.emit()
       this.port.postMessage('flushed')
     }
   }
 
   process(inputs) {
+    if (this.finished) return false
     const input = inputs[0][0] ?? SILENCE // keep the clock running when a source is idle
     for (const sample of input) {
-      let left = 1 // share of this input sample still to be consumed
-      while (this.weight + left >= this.ratio) {
-        const take = this.ratio - this.weight
-        this.push((this.sum + sample * take) / this.ratio)
+      let left = this.inputTicks
+      while (this.weight + left >= this.outputTicks) {
+        const take = this.outputTicks - this.weight
+        this.push((this.sum + sample * take) / this.outputTicks)
         left -= take
         this.sum = 0
         this.weight = 0

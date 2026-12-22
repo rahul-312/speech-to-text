@@ -149,3 +149,30 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(normalize("क़"), normalize("क़"))
         with self.assertRaises(ValueError):
             Tokenizer.fit(["abc"]).decode([0])
+
+    def test_equivalent_unicode_speakers_cannot_cross_splits(self):
+        self.rows[0]["speaker"] = "p\u00e9"
+        self.rows[1]["speaker"] = "Pe\u0301"
+        with self.assertRaisesRegex(ValueError, "multiple splits"):
+            self.prepare()
+
+    def test_absolute_path_rejected_before_resolution(self):
+        self.rows[0]["path"] = str(self.root / "0.wav")
+        with self.assertRaisesRegex(ValueError, "relative"):
+            self.prepare()
+
+    def test_release_quotas(self):
+        from unittest.mock import patch
+
+        for limit, value, reason in [
+            ("MAX_RECORDS", 1, "count"),
+            ("MAX_LABEL_BYTES", 10, "line size"),
+            ("MAX_LABELS_BYTES", 10, "Labels file"),
+            ("MAX_DATASET_BYTES", 20000, ":2: Dataset byte"),
+            ("MAX_CLIP_SECONDS", 0, "duration"),
+            ("MAX_WAV_BYTES", 100, "file size"),
+        ]:
+            with self.subTest(limit=limit), patch("speech_engine.data." + limit, value):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare()
+                self.assertFalse(self.output.exists())

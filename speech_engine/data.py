@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import stat
 import tempfile
 import unicodedata
 import wave
@@ -11,6 +12,13 @@ from pathlib import Path
 
 from .config import RATE, SAMPLE_BYTES
 from .tokenizer import Tokenizer
+
+MAX_CLIP_SECONDS = 540
+MAX_WAV_BYTES = RATE * SAMPLE_BYTES * MAX_CLIP_SECONDS + 1024 * 1024
+MAX_DATASET_BYTES = 512 * 1024**3
+MAX_RECORDS = 1_000_000
+MAX_LABEL_BYTES = 64 * 1024
+MAX_LABELS_BYTES = 1024**3
 
 LANGUAGES = json.loads(Path(__file__).with_name("languages.json").read_text("utf-8"))
 LETTER_CODES = {
@@ -38,7 +46,12 @@ def normalize(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-def inspect_audio(path: Path):
+def inspect_audio(path: Path, *, remaining=None):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_WAV_BYTES:
+        raise ValueError("Expected a regular WAV within the file size limit")
+    if remaining is not None and info.st_size > remaining:
+        raise ValueError("Dataset byte limit exceeded")
     digest = hashlib.sha256()
     with wave.open(str(path), "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (
@@ -47,6 +60,8 @@ def inspect_audio(path: Path):
             RATE,
         ):
             raise ValueError(f"Expected mono {RATE} Hz PCM16 WAV")
+        if wav.getnframes() > RATE * MAX_CLIP_SECONDS:
+            raise ValueError("Clip duration limit exceeded")
         size = 0
         while block := wav.readframes(RATE):
             digest.update(block)
@@ -56,7 +71,7 @@ def inspect_audio(path: Path):
     return size // SAMPLE_BYTES, digest.hexdigest()
 
 
-def parse_label(label, root: Path):
+def parse_label(label, root: Path, *, remaining=None):
     if not isinstance(label, dict):
         raise TypeError("Expected a JSON object")
     if label.get("consent") is not True:
@@ -82,11 +97,13 @@ def parse_label(label, root: Path):
     row["normalized"] = text
 
     relative = Path(row["path"])
+    if relative.anchor:
+        raise ValueError("Audio path must be relative and inside the dataset")
     path = (root / relative).resolve()
-    if relative.anchor or not path.is_relative_to(root):
+    if not path.is_relative_to(root):
         raise ValueError("Audio path must be relative and inside the dataset")
     row["path"] = relative.as_posix()
-    samples, digest = inspect_audio(path)
+    samples, digest = inspect_audio(path, remaining=remaining)
     row.update(samples=samples, duration_s=samples / RATE, pcm_sha256=digest)
     return row
 
@@ -95,17 +112,34 @@ def read_labels(labels: Path):
     speakers = {}
     recordings = {}
     root = labels.resolve().parent
-    with labels.open(encoding="utf-8-sig") as stream:
-        for line_number, line in enumerate(stream, 1):
+    info = labels.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_LABELS_BYTES:
+        raise ValueError("Labels file size limit exceeded or invalid file")
+    remaining = MAX_DATASET_BYTES - info.st_size
+    with labels.open("rb") as stream:
+        lines = iter(lambda: stream.readline(MAX_LABEL_BYTES + 1), b"")
+        for line_number, line in enumerate(lines, 1):
             try:
-                row = parse_label(json.loads(line), root)
-                speaker = row["speaker"].casefold()
+                if line_number > MAX_RECORDS or len(line) > MAX_LABEL_BYTES:
+                    raise ValueError("Label count or line size limit exceeded")
+                row = parse_label(
+                    json.loads(line.decode("utf-8-sig")), root, remaining=remaining
+                )
+                remaining -= (root / row["path"]).stat().st_size
+                speaker = unicodedata.normalize("NFC", row["speaker"].casefold())
                 if speakers.setdefault(speaker, row["split"]) != row["split"]:
                     raise ValueError("Speaker appears in multiple splits")
                 first = recordings.setdefault(row["pcm_sha256"], line_number)
                 if first != line_number:
                     raise ValueError(f"Duplicate PCM from line {first}")
-            except (OSError, EOFError, wave.Error, TypeError, ValueError) as exc:
+            except (
+                OSError,
+                EOFError,
+                wave.Error,
+                TypeError,
+                ValueError,
+                RecursionError,
+            ) as exc:
                 raise ValueError(
                     f"{labels}:{line_number}: {exc or 'Invalid WAV'}"
                 ) from exc

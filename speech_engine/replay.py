@@ -38,6 +38,8 @@ def replay(path: str, *, fast=False, verbose=False):
                     f"audio_ms={samples * 1000 / RATE:.2f} frames={len(batch)} "
                     f"compute_ms={elapsed * 1000:.3f}"
                 )
+        if not samples:
+            raise ValueError("Empty WAV data")
         if samples != wav.getnframes():
             raise ValueError("Truncated WAV data")
         before = time.perf_counter()

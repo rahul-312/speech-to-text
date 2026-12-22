@@ -3,9 +3,10 @@ import contextlib
 
 import pytest
 from channels.testing import WebsocketCommunicator
+from django.contrib.auth.models import User
 
 from transcriptions import transcriber
-from transcriptions.consumers import TranscribeConsumer
+from transcriptions.consumers import TranscribeConsumer, admission
 from transcriptions.models import Transcription
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -42,9 +43,8 @@ class FakeEngine:
 
 @pytest.fixture
 def engine(monkeypatch, settings):
-    settings.APP_PASSCODE = "secret"
     settings.FLUSH_IDLE_SECONDS = 0.2
-    TranscribeConsumer.active = 0
+    admission.active = 0
     holder = FakeEngine
 
     @contextlib.asynccontextmanager
@@ -55,10 +55,17 @@ def engine(monkeypatch, settings):
     return holder
 
 
-async def start(passcode="secret", **options):
+async def socket():
+    user, _ = await User.objects.aget_or_create(username="listener")
     ws = WebsocketCommunicator(TranscribeConsumer.as_asgi(), "/ws/transcribe")
+    ws.scope["user"] = user
+    return ws
+
+
+async def start(**options):
+    ws = await socket()
     assert (await ws.connect())[0]
-    await ws.send_json_to({"type": "start", "passcode": passcode, "title": "T", **options})
+    await ws.send_json_to({"type": "start", "title": "T", **options})
     return ws
 
 
@@ -80,25 +87,24 @@ async def test_happy_path_saves_finals_and_trailing_interim(engine):
     await ws.send_json_to({"type": "stop"})
     assert (await until(ws, "done"))[-1]["status"] == "completed"
     item = await Transcription.objects.aget()
+    assert item.owner_id == (await User.objects.aget()).pk
     assert item.status == "completed" and item.duration_ms == 200
     segments = [(s.seq, s.text) async for s in item.segments.all()]
     assert segments == [(1, "नमस्ते world"), (2, "last words")]
-    assert TranscribeConsumer.active == 0
+    assert admission.active == 0
 
 
 async def test_disabled_engine_creates_no_recording(settings):
-    settings.APP_PASSCODE = "secret"
     ws = await start()
     assert (await ws.receive_json_from())["code"] == "unavailable"
     assert (await ws.receive_output())["type"] == "websocket.close"
     await ws.disconnect()
     assert await Transcription.objects.acount() == 0
-    assert TranscribeConsumer.active == 0
+    assert admission.active == 0
 
 
 async def test_preview_isolated_streams_stop_and_disconnect(settings):
     settings.ENABLE_FEATURE_PREVIEW = True
-    settings.APP_PASSCODE = "secret"
     first = await start(mode="features")
     second = await start(mode="features")
     for ws in (first, second):
@@ -122,11 +128,10 @@ async def test_preview_isolated_streams_stop_and_disconnect(settings):
     assert await first.receive_nothing(timeout=0.05)
     await first.disconnect()
     assert await Transcription.objects.acount() == 0
-    assert TranscribeConsumer.active == 0
+    assert admission.active == 0
 
 
 async def test_preview_pause_resumes_without_silence(settings):
-    settings.APP_PASSCODE = "secret"
     settings.ENABLE_FEATURE_PREVIEW = True
     settings.AUDIO_IDLE_SECONDS = 0.1
     ws = await start(mode="features")
@@ -144,7 +149,6 @@ async def test_preview_pause_resumes_without_silence(settings):
 
 
 async def test_preview_closes_if_client_does_not_disconnect(settings, monkeypatch):
-    settings.APP_PASSCODE = "secret"
     settings.ENABLE_FEATURE_PREVIEW = True
     monkeypatch.setattr("transcriptions.consumers.PREVIEW_CLOSE_TIMEOUT", 0.05)
     ws = await start(mode="features")
@@ -156,16 +160,12 @@ async def test_preview_closes_if_client_does_not_disconnect(settings, monkeypatc
 
 
 async def test_preview_access_and_limit(settings):
-    settings.APP_PASSCODE = "secret"
     settings.ENABLE_FEATURE_PREVIEW = False
     ws = await start(mode="features")
     assert (await ws.receive_output())["type"] == "websocket.send"
     assert (await ws.receive_output())["code"] == 4403
     await ws.disconnect()
     settings.ENABLE_FEATURE_PREVIEW = True
-    ws = await start("wrong", mode="features")
-    assert (await ws.receive_json_from())["code"] == "passcode"
-    await ws.disconnect()
     settings.MAX_RECORDING_MS = 50
     ws = await start(mode="features")
     await until(ws, "ready")
@@ -176,10 +176,10 @@ async def test_preview_access_and_limit(settings):
     await ws.disconnect()
 
 
-async def test_bad_passcode(engine):
-    ws = await start("wrong")
-    assert (await ws.receive_json_from())["code"] == "passcode"
-    assert (await ws.receive_output())["code"] == 4401
+async def test_anonymous_socket_rejected():
+    ws = WebsocketCommunicator(TranscribeConsumer.as_asgi(), "/ws/transcribe")
+    assert await ws.connect() == (False, 4401)
+    await ws.disconnect()
     assert await Transcription.objects.acount() == 0
 
 
@@ -192,7 +192,7 @@ async def test_disconnect_keeps_text_and_marks_interrupted(engine):
     item = await Transcription.objects.aget()
     assert item.status == "interrupted"
     assert await item.segments.acount() == 2
-    assert TranscribeConsumer.active == 0
+    assert admission.active == 0
 
 
 async def test_cap_is_enforced_by_server(engine, settings):
@@ -223,4 +223,169 @@ async def test_concurrency_limit(engine, settings):
     assert "busy" in (await ws.receive_json_from())["message"]
 
 
-#     assert await record_one(await start()) == ["नमस्ते world", "last words"]
+async def test_start_timeout(monkeypatch):
+    monkeypatch.setattr("transcriptions.consumers.START_TIMEOUT", 0.02)
+    ws = await socket()
+    await ws.connect()
+    assert (await ws.receive_output())["code"] == 4408
+    await ws.disconnect()
+
+
+async def test_malformed_control_and_invalid_unicode(engine):
+    ws = await socket()
+    await ws.connect()
+    for value in ["[" * 1500 + "]" * 1500, " " * 9000 + "{}"]:
+        await ws.send_to(text_data=value)
+        assert (await ws.receive_json_from())["message"] == "Malformed message"
+    await ws.send_json_to({"type": "start", "title": "\ud800"})
+    assert (await ws.receive_json_from())["message"] == "Malformed message"
+    await ws.disconnect()
+
+
+async def test_finalize_failure_never_reports_success(engine, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "transcriptions.recognition.Recognition._finalize",
+        AsyncMock(side_effect=RuntimeError("write failed")),
+    )
+    ws = await start()
+    await until(ws, "ready")
+    await ws.send_json_to({"type": "stop"})
+    events = await until(ws, "done")
+    assert events[-2]["type"] == "error"
+    assert events[-1]["status"] == "interrupted"
+    await ws.disconnect()
+
+
+async def test_blank_final_keeps_pending_words(engine, monkeypatch):
+    async def finish(self):
+        await self.out.put(("interim", "tail"))
+        await self.out.put(("final", " "))
+
+    monkeypatch.setattr(engine, "finish", finish)
+    ws = await start()
+    await until(ws, "ready")
+    await ws.send_json_to({"type": "stop"})
+    await until(ws, "done")
+    item = await Transcription.objects.aget()
+    assert (await item.segments.aget()).text == "tail"
+    await ws.disconnect()
+
+
+async def test_pending_admission_and_malformed_controls(settings):
+    settings.MAX_PENDING_SOCKETS = 1
+    ws = await socket()
+    assert (await ws.connect())[0]
+    blocked = await socket()
+    assert await blocked.connect() == (False, 4429)
+    await blocked.disconnect()
+    for payload in [{"type": []}, {"type": "start", "title": {}}, {"type": "pause", "x": 1}]:
+        await ws.send_json_to(payload)
+        assert (await ws.receive_json_from())["message"] == "Malformed message"
+    assert (await ws.receive_output())["code"] == 4400
+    await ws.disconnect()
+    assert admission.pending == 0
+
+
+async def test_preview_stop_acknowledges_exact_tail(settings):
+    settings.ENABLE_FEATURE_PREVIEW = True
+    ws = await start(mode="features")
+    await until(ws, "ready")
+    await ws.send_to(bytes_data=bytes(64002))
+    assert (await ws.receive_json_from())["message"] == "Invalid audio chunk"
+    await ws.send_to(bytes_data=CHUNK)
+    await ws.send_to(bytes_data=b"12")
+    await ws.send_json_to({"type": "stop"})
+    events = await until(ws, "done")
+    assert events[-1]["samples"] == events[-2]["samples"] == 1601
+    assert events[-1]["peak_queue"] >= 1
+    assert events[-1]["max_send_ms"] >= 0
+    await ws.disconnect()
+
+
+@pytest.mark.parametrize("method", ["send", "finish", "events"])
+async def test_recognizer_failures_release_context(engine, method, monkeypatch):
+    closed = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def managed():
+        try:
+            yield engine()
+        finally:
+            closed.set()
+
+    async def fail(*args):
+        raise RuntimeError("engine failure")
+
+    async def failed_events(self):
+        await fail()
+        yield
+
+    monkeypatch.setattr(transcriber, "open_transcriber", managed)
+    monkeypatch.setattr(engine, method, failed_events if method == "events" else fail)
+    ws = await start()
+    await until(ws, "ready")
+    if method == "send":
+        await ws.send_to(bytes_data=CHUNK)
+    elif method == "finish":
+        await ws.send_json_to({"type": "stop"})
+    assert (await until(ws, "done"))[-1]["status"] == "interrupted"
+    await ws.disconnect()
+    assert closed.is_set() and admission.active == 0
+
+
+async def test_session_cookie_revocation(settings, monkeypatch):
+    from channels.db import database_sync_to_async
+    from django.test import Client
+
+    from config.asgi import application
+    from transcriptions import slots
+
+    settings.ENABLE_FEATURE_PREVIEW = True
+    settings.ALLOWED_HOSTS = ["localhost"]
+    monkeypatch.setattr(slots, "RENEW_SECONDS", 0.1)
+    user = await User.objects.acreate(username="user")
+    client = Client()
+    await database_sync_to_async(client.force_login)(user)
+    cookie = client.cookies["sessionid"].value
+    ws = WebsocketCommunicator(
+        application,
+        "/ws/transcribe",
+        headers=[
+            (b"origin", b"http://localhost"),
+            (b"cookie", f"sessionid={cookie}".encode()),
+        ],
+    )
+    assert (await ws.connect())[0]
+    await ws.send_json_to({"type": "start", "mode": "features"})
+    await until(ws, "ready")
+    await database_sync_to_async(client.logout)()
+    assert (await until(ws, "error"))[-1]["code"] == "session"
+    assert (await ws.receive_output())["code"] == 4401
+    await ws.disconnect()
+
+
+async def test_expiring_shared_slots(settings):
+    import uuid
+    from datetime import timedelta
+
+    from django.db.models.functions import Now
+
+    from transcriptions import slots
+    from transcriptions.models import RecordingSlot
+
+    settings.MAX_CONCURRENT_RECORDINGS = 1
+    first, second = uuid.uuid4(), uuid.uuid4()
+    assert await slots.acquire(first)
+    assert not await slots.acquire(second)
+    assert await slots.renew(first)
+    # SQLite's clock has millisecond precision. Avoid racing the next tick.
+    await RecordingSlot.objects.aupdate(expires=Now() - timedelta(seconds=1))
+    assert not await slots.renew(first)
+    assert await slots.acquire(second)
+    assert not await slots.renew(first)
+    await slots.release(first)
+    assert await slots.renew(second)
+    await slots.release(second)
+    assert not await RecordingSlot.objects.aexists()

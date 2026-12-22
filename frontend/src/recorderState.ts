@@ -20,7 +20,7 @@ export type ServerEvent =
   | { type: 'final'; segment: { id: number; seq: number; text: string } }
   | { type: 'limit' }
   | { type: 'error'; message: string; code?: string }
-  | { type: 'done'; id: string | null; status: string }
+  | { type: 'done'; id: string | null; status: string; samples?: number }
 export type Action =
   | ServerEvent
   | { type: 'connect' }
@@ -45,7 +45,7 @@ export function reducer(s: RecorderState, a: Action): RecorderState {
     case 'stopping': return s.phase === 'recording' ? { ...s, phase: 'stopping' } : s
     case 'limit': return { ...s, limited: true, phase: 'stopping' }
     case 'error': return { ...s, error: a.message }
-    case 'done': return { ...s, phase: 'done', interim: '', interrupted: a.status !== 'completed' }
+    case 'done': return { ...s, phase: 'done', interim: '', interrupted: Boolean(s.error) || a.status !== 'completed' }
     case 'closed':
       if (s.phase === 'done') return s
       return {

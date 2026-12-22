@@ -38,9 +38,9 @@ previews. Existing transcripts remain available.
 | --- | --- | --- |
 | Web app | React 19, TypeScript, Vite 8, Tailwind CSS, TanStack Query | Recording controls, spectrum display and transcript history |
 | Browser audio | MediaDevices, Web Audio, AudioWorklet, HTML audio player | Microphone capture, conversion, WAV decoding and temporary playback |
-| Server | Python 3.13, Django 6.1, Django REST Framework, Channels | History API, shared passcode and WebSocket sessions |
+| Server | Python 3.13, Django 6.1, Django REST Framework, Channels | Owner-scoped history and Django session authentication |
 | Feature extraction | NumPy 2.2.6, Python `wave` and `time.perf_counter` | Log-Mel features, offline WAV replay and timings |
-| Storage | SQLite locally, PostgreSQL via psycopg for deployment | Transcript metadata and text segments |
+| Storage | PostgreSQL via psycopg, optional SQLite for tests | Transcript metadata and text segments |
 | Serving | Daphne during development, Uvicorn and WhiteNoise in Docker | ASGI requests, WebSockets and built frontend assets |
 | Verification | unittest, pytest, Vitest, Ruff, Oxlint | Audio correctness, API and socket behavior, frontend logic and linting |
 
@@ -72,7 +72,7 @@ Exact dependencies are in [backend requirements](requirements.txt),
 | Frame step | 10 ms, 160 samples | 15 ms overlap, 100 frame starts per second in steady state |
 | Spectrum | 512-point real FFT | 257 frequency bins from 0 to 8 kHz, spaced 31.25 Hz apart |
 | Features | 80 triangular Mel filters | Natural log of band energy floored at `1e-10`, stored as float32 |
-| Session limits | 9 minutes, 3 concurrent sessions per process | Up to 17.28 MB of raw PCM per full session. Pauses count toward elapsed time |
+| Session limits | 9 minutes, 3 concurrent sessions across workers | Up to 17.28 MB of raw PCM per full session. Pauses count toward elapsed time |
 
 The first 100 ms message produces **8 complete frames**. The engine keeps
 the overlapping samples for the next message. Stop adds one right-padded
@@ -150,12 +150,15 @@ This appends four rows to the [measurement history](docs/performance/history.csv
 updates the charts and refreshes the tables above. The revision gets a
 `-modified` suffix if the engine has uncommitted changes. Run
 `python -m scripts.benchmark_audio --render` to regenerate the report from
-existing data. No recordings, passcodes or transcripts enter the benchmark.
+existing data. No recordings, credentials or transcripts enter the benchmark.
 
 ## Run locally
 
-Use Python 3.13 and Node.js 22. SQLite is enough for development. There is no
-Redis or separate inference service to start.
+Use Python 3.13, Node.js 22 and PostgreSQL. All workers must use the same
+database, Django secret and recording limit. No Redis service is required.
+For a fresh project, provision a PostgreSQL database and set DATABASE_URL
+in .env before running migrations. SQLite is available for isolated debug
+runs and tests. It does not provide PostgreSQL row locking.
 
 From the repository root in PowerShell, start Django in the first terminal.
 
@@ -166,6 +169,8 @@ python -m pip install -r requirements-dev.txt
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 Set-Location backend
 python manage.py migrate
+# For a new installation only
+python manage.py createsuperuser
 python manage.py runserver 127.0.0.1:8000
 ```
 
@@ -182,7 +187,7 @@ npm run dev
 ```
 
 Open [localhost:5173](http://localhost:5173). Vite proxies `/api` and `/ws`
-to Django. Allow microphone access when prompted. For a quick check, speak for
+to Django. Sign in and allow microphone access when prompted. For a quick check, speak for
 a few seconds, stop and listen back. The frame count should increase during
 recording, and History should remain unchanged.
 
@@ -192,13 +197,30 @@ recording, and History should remain unchanged.
 | --- | --- |
 | `DEBUG` | The example file uses `1` for local development. The default without it is `0`. |
 | `DATABASE_URL` | Leave empty in development for SQLite or set a PostgreSQL connection URL. |
-| `APP_PASSCODE` | Shared by all users. An empty value in debug mode disables the passcode check. |
+| `LOGIN_ATTEMPTS` | Failed attempts per account and per client address in 60 seconds. Defaults to 10. |
 | `SECRET_KEY` | Set a private Django secret for production. |
 | `ALLOWED_HOSTS` | Comma-separated hostnames. Defaults to `localhost,127.0.0.1`. |
 | `ENABLE_FEATURE_PREVIEW` | Defaults to `1`. Set to `0` to disable server-side audio preview. |
 
-When `DEBUG=0`, Django requires `SECRET_KEY`, `APP_PASSCODE` and `DATABASE_URL`.
+When `DEBUG=0`, Django requires `SECRET_KEY` and a PostgreSQL `DATABASE_URL`.
 Keep credentials in the environment or the ignored `.env` file.
+
+### Database operations
+
+Use a separate database role for the application. Back up the database before
+applying migrations to an existing deployment. Retire older workers before
+cutting over from shared credentials. All workers should share SECRET_KEY,
+DATABASE_URL and MAX_CONCURRENT_RECORDINGS. Configure ingress limits for
+pending connections. If using a project-local PostgreSQL cluster initialized
+under .local/pgdata on Windows, start it from the repository root after a reboot.
+
+~~~powershell
+pg_ctl -D .local/pgdata -l .local/postgres.log -w start
+~~~
+
+Run this only when the cluster is stopped. Use pg_ctl -D .local/pgdata status
+to check it. Keep the cluster, credentials and database backups outside
+version control. Use Django admin to change the initial administrator password.
 
 ## How audio moves through the app
 
@@ -240,7 +262,20 @@ message and frame counts, final flush frames, wall time and compute time.
 ## API
 
 See [interactive REST documentation](http://127.0.0.1:8000/api/docs).
-Use the `X-Passcode` header for protected REST calls.
+Sign in with a Django account. Administrators can provision users at
+/admin/auth/user/ on the Django origin. Public registration is disabled.
+Users see only their own history through the API, including search and
+segment operations. The Django admin remains a privileged management surface.
+Existing rows without an owner are hidden until a trusted administrator
+reviews them and assigns an owner. Account deletion is protected while
+transcripts still reference the user.
+
+GET /api/session sets the CSRF cookie and returns the current username or null.
+POST form fields username and password to /api/session. Include the current
+csrftoken cookie value in X-CSRFToken on each unsafe method, including login
+and DELETE /api/session to log out. Login rotates the CSRF token. The browser
+sends the HttpOnly sessionid cookie on same-origin requests and WebSocket
+handshakes. Never include account credentials in socket messages.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -251,14 +286,14 @@ Use the `X-Passcode` header for protected REST calls.
 
 ### WebSocket preview
 
-1. Connect to `/ws/transcribe`. Send `{"type":"start","mode":"features","passcode":"..."}`.
+1. Connect to `/ws/transcribe`. Send `{"type":"start","mode":"features"}`.
 2. Wait for `ready` with `max_ms`. Send binary PCM16LE audio, normally 3,200 bytes per message.
 3. Read `features` events with cumulative `samples`, `frames`, `compute_ms` and the latest `bands`.
 4. Optionally send `{"type":"pause"}`. The next audio chunk resumes processing.
 5. Send `{"type":"stop"}` after the last samples. Wait for the final update and `done`, then close with code 1000. The server closes after two seconds if the client leaves the socket open.
 
 The server can also emit `limit` or `error`. Preview IDs are null. The default
-limits are three simultaneous sessions per process, nine minutes per session
+limits are three simultaneous sessions across all workers, nine minutes per session
 including pauses, and 20 seconds without audio unless paused.
 
 ## Tests and checks
@@ -285,15 +320,63 @@ session isolation, pause, limits and shutdown. Frontend tests cover microphone
 gain, chunk timing, partial audio and recorder state. Backend tests use SQLite
 unless `TEST_DATABASE_URL` is set.
 
+## Input limits and interruption handling
+
+- The ASGI API accepts bodies up to 1 MiB. Titles allow 200 characters.
+  Manual transcript text and segment edits allow 100,000 characters. Edit
+  existing text through the segment endpoint. Transcript PATCH accepts a title.
+- WAV replay accepts mono or stereo PCM or float, with a data header in the
+  first MiB. The file and duration caps are 100 MiB and nine minutes.
+- Each worker accepts up to `MAX_PENDING_SOCKETS` (32) authenticated pending
+  connections for 15 seconds each. Controls have an 8,192-character cap.
+  Three malformed controls close the connection. `AUDIO_QUEUE_SIZE` (200)
+  bounds queued items. `AUDIO_IO_TIMEOUT` (15 seconds) bounds each audio
+  send and finish. A slow client may receive fewer intermediate summaries.
+- On normal Stop the preview client checks `done.samples` against sent PCM.
+  Feature events include `queue_depth` and `backpressure`. The final event
+  includes `peak_queue` and `max_send_ms`. Interrupted previews cannot resume.
+  During recognition, finalized segments remain saved on disconnect.
+- Logging out invalidates the database session and clears cached history.
+  Same-origin tabs recheck the session. Active sockets revalidate at renewal.
+
 ## Deployment target
 
 The Dockerfile builds the React app and packages Django, Uvicorn and the local
 extractor. For Render, configure the production settings above, use a direct
 Neon PostgreSQL connection for `DATABASE_URL` and set the health check to
-`/api/health`. Use HTTPS for microphone access outside localhost. Start with
-one instance because the session counter is process-local.
+`/api/health`. With DEBUG=0 the server redirects HTTP to HTTPS, sends HSTS
+for one hour and requires WSS. Terminate TLS at the ingress and configure
+`FORWARDED_ALLOW_IPS` with the trusted proxy IPs or CIDRs. Uvicorn defaults
+to loopback. The proxy must overwrite X-Forwarded-Proto and supply the real
+client in X-Forwarded-For. Block direct access to the container. Confirm the
+public health URL redirects once from HTTP, returns 200 on HTTPS and sends
+`Strict-Transport-Security: max-age=3600`. Check WSS from the same origin.
 
-The Docker build, PostgreSQL and hosted deployment still need verification.
+The Docker entrypoint runs migrations once before starting Uvicorn workers.
+Set `WEB_CONCURRENCY` (default 1) and `MAX_CONCURRENT_RECORDINGS` (default
+3 across the deployment) to fit available CPU and RAM. Each recording claims
+a numbered database slot. The worker renews it every 15 seconds, verifies
+the account session and releases it at shutdown. If a worker crashes, its slot
+expires after 45 seconds. The local cap also guards each worker.
+Startup recovery skips recordings younger than the maximum session duration
+plus flush time and a minute of grace. Run `python manage.py mark_interrupted`
+after this interval to recover recently crashed sessions if required.
+
+Failed login attempts share PostgreSQL counters across workers, keyed by
+client address and account. The session API returns 429 with Retry-After
+when either limit is reached. Apply separate connection rate limits at
+the ingress. Periodically run python manage.py clearsessions to discard
+expired database sessions. Session lifetime is 12 hours.
+
+Run `python -m scripts.check_container` with Docker available. It builds a
+temporary image, runs two workers with disposable PostgreSQL and no external
+network, checks redirects, HSTS, history and SPA delivery, exercises three
+streams for one minute, then removes the container and image tag.
+For local Uvicorn tests with loopback proxy trust and CHECK_USERNAME and CHECK_PASSWORD exported,
+run `python -m scripts.check_streaming --clients 3 --seconds 60`. This
+simulates forwarded HTTPS on loopback. It does not test TLS negotiation.
+For physical device verification, record on localhost, check the spectrum
+and playback, unplug the mic and confirm the session releases the device.
 
 ## Next steps
 

@@ -1,4 +1,5 @@
-import { getPasscode, requestPasscode } from './passcode'
+export const SESSION_EXPIRED = 'session-expired'
+export type Session = { username: string | null }
 
 export type Status = 'recording' | 'completed' | 'interrupted'
 export interface Segment {
@@ -29,16 +30,18 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const headers = new Headers()
+  if (method !== 'GET') {
+    const cookie = document.cookie.split('; ').find(part => part.startsWith('csrftoken='))
+    if (cookie) headers.set('X-CSRFToken', cookie.slice('csrftoken='.length))
+  }
+  const form = body instanceof URLSearchParams
+  if (body !== undefined && !form) headers.set('Content-Type', 'application/json')
   const res = await fetch(`/api/${path}`, {
-    method,
-    headers: {
-      // Headers must be ASCII; a non-ASCII passcode would make fetch throw.
-      'X-Passcode': getPasscode().replace(/[^\x20-\x7e]/g, ''),
-      ...(body !== undefined && { 'Content-Type': 'application/json' }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    method, headers, credentials: 'same-origin',
+    body: form ? body : JSON.stringify(body),
   })
-  if (res.status === 403) requestPasscode()
+  if (res.status === 403 && path !== 'session') window.dispatchEvent(new Event(SESSION_EXPIRED))
   if (!res.ok) {
     const data = await res.json().catch(() => null)
     const first = data && Object.values(data).flat()[0]
@@ -48,6 +51,10 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 }
 
 export const api = {
+  session: () => request<Session>('session'),
+  login: (username: string, password: string) =>
+    request<Session>('session', 'POST', new URLSearchParams({ username, password })),
+  logout: () => request<Session>('session', 'DELETE'),
   list: (search: string, page: number) =>
     request<Page>(`transcriptions?${new URLSearchParams({ search, page: String(page) })}`),
   get: (id: string) => request<Transcription>(`transcriptions/${id}`),

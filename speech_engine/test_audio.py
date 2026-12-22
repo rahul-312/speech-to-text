@@ -89,3 +89,11 @@ class AudioTests(unittest.TestCase):
                         "samples=1601 messages=2 frames=9 flush_frames=1",
                         output.getvalue(),
                     )
+
+    def test_empty_replay(self):
+        with TemporaryDirectory() as directory:
+            path = str(Path(directory) / "empty.wav")
+            with wave.open(path, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+            with self.assertRaisesRegex(ValueError, "Empty"):
+                replay(path, fast=True)

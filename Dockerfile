@@ -18,4 +18,5 @@ COPY --from=web /web/dist frontend/dist
 WORKDIR /app/backend
 # Debug settings here only let collectstatic run without production secrets.
 RUN DEBUG=1 python manage.py collectstatic --noinput
-CMD python manage.py migrate --noinput && python manage.py mark_interrupted && exec uvicorn config.asgi:application --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'
+USER nobody
+CMD python manage.py migrate --noinput && python manage.py mark_interrupted && exec uvicorn config.asgi:application --ws-max-size 65536 --ws-max-queue 16 --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --workers ${WEB_CONCURRENCY:-1}
