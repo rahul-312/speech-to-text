@@ -25,6 +25,12 @@ export function useRecorder() {
   }
   useEffect(() => dispose, [])
 
+  function failStartup(message: string) {
+    dispose()
+    dispatch({ type: 'error', message })
+    dispatch({ type: 'closed' })
+  }
+
   function reset() {
     dispose()
     setRecording('')
@@ -53,10 +59,7 @@ export function useRecorder() {
         audio(pcm, ms, peak) {
           if (!active()) return
           if (!live.audio(pcm)) {
-            dispose()
-            dispatch({ type: 'error', message: 'Microphone startup buffer exceeded. Please retry.' })
-            dispatch({ type: 'closed' })
-            return
+            return failStartup('Microphone startup buffer exceeded. Please retry.')
           }
           setElapsed(ms)
           setLevel(peak)
@@ -64,6 +67,8 @@ export function useRecorder() {
         finish,
         failed(message) {
           if (!active()) return
+          // Before the socket exists there is no close event to finish cleanup.
+          if (!live.socket) return failStartup(message)
           dispatch({ type: 'error', message })
           finish()
         },
@@ -91,9 +96,7 @@ export function useRecorder() {
       await live.initialize(connect, buffer ? undefined : startMic)
     } catch (error) {
       if (session && session !== current.current) return
-      dispose()
-      dispatch({ type: 'error', message: buffer ? 'Could not start playback.' : micError(error) })
-      dispatch({ type: 'closed' })
+      failStartup(buffer ? 'Could not start playback.' : micError(error))
     }
   }
 
