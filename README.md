@@ -67,11 +67,30 @@ Exact dependencies are in [backend requirements](requirements.txt),
 
 ## Custom ASR experiment
 
-**The model has learned two generated tone sequences. Human speech accuracy
-is still unknown.** The experiment starts from random weights, uses no hosted
+**The local model memorized four Hindi recordings and transcribed neither
+of the two unseen recordings correctly.** The experiment starts from random weights, uses no hosted
 recognition services or pretrained models and runs outside the recording UI.
 
-### Speech collected for review
+### First human speech experiment
+
+The [Common Voice Hindi 28 pilot](docs/DATASET.md#common-voice-hindi-28-pilot)
+uses four short training clips from one speaker (4.00 s) and two development
+clips from two other speakers (3.67 s). Both runs used 300 CPU steps, seed 42,
+239,128 parameters and a training-only character vocabulary. The cached
+decoder produced the following results.
+
+| Audio preparation | Training exact | Training CER | Validation exact | Validation CER | Validation WER |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Converted to 16 kHz PCM16 | 1/4 | 14.29% | 0/2 | 89.29% | 100% |
+| Also removed leading zero samples | 4/4 | 0% | 0/2 | 89.29% | 100% |
+
+The second run made zero errors over 35 training characters and 9 words.
+On the development clips it made 25 character edits over 28 characters
+and 6 word edits over 6 words. This checks learning and replay on a tiny
+batch. Two short clips cannot establish general Hindi accuracy. The official
+test split remains unused.
+
+### Separate recordings staged for review
 
 | Source | Clips | Duration | 80-bin log-Mel frames | Proposed use |
 | --- | ---: | ---: | ---: | --- |
@@ -85,6 +104,9 @@ These flags guide listening checks. Every audio and transcript pair still
 needs review. Individual consent remains unconfirmed and the Hindi metadata
 lacks speaker IDs. The [dataset guide](docs/DATASET.md) covers source credits,
 licenses, conversion and the requirements for a training release.
+Generate [offline listening pages](docs/DATASET.md#listen-offline) to check
+the flagged clips first. Use the [checkpoint evaluator](docs/TINY_CTC.md#score-a-checkpoint)
+to measure character and word errors by language after training.
 
 ### Model and training results
 
@@ -364,7 +386,7 @@ require those libraries.
 
 | Check | Result |
 | --- | --- |
-| Speech engine | 27 passed, including causal output, cache equivalence, checkpoint resume and held-out data isolation |
+| Speech engine | 33 passed, including resampling, causal output, cache equivalence, checkpoint resume, held-out data isolation, listening pages and error metrics |
 | Backend with SQLite | 65 passed, 3 PostgreSQL-specific tests skipped |
 | Frontend | 42 passed |
 | Ruff, Oxlint, TypeScript and Vite production build | Passed |
@@ -455,8 +477,8 @@ and playback, unplug the mic and confirm the session releases the device.
 
 The [dataset guide](docs/DATASET.md) covers recording multilingual clips,
 checking speaker splits and building a versioned manifest and tokenizer.
-Review the staged audio and permissions, collect consented Hindi, English
-and code-switched speech, then train on a small reviewed batch. Measure
+Expand the Hindi training set across speakers and collect reviewed English
+and code-switched speech. Measure
 character and word error rates on unseen speakers before connecting the
 decoder to Django Channels and enabling automatic transcript saving.
 

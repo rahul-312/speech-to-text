@@ -49,7 +49,7 @@ class Tokenizer:
                 result.extend(b + 1 for b in char.encode("utf-8"))
         return result
 
-    def decode(self, ids: Iterable[int]) -> str:
+    def decode(self, ids: Iterable[int], *, errors="strict") -> str:
         """Decode labels after the caller removes CTC blanks and repeats."""
         data = bytearray()
         for token in ids:
@@ -59,4 +59,4 @@ class Tokenizer:
                 data.append(token - 1)
             else:
                 data.extend(self.characters[token - self.start].encode("utf-8"))
-        return data.decode("utf-8")
+        return data.decode("utf-8", errors=errors)

@@ -38,20 +38,28 @@ def tones():
         yield features(pcm), text
 
 
-def reviewed(labels):
+def read_features(root, row):
+    with wave.open(str(root / row["path"])) as wav:
+        pcm = wav.readframes(row["samples"])
+    if hashlib.sha256(pcm).hexdigest() != row["pcm_sha256"]:
+        raise ValueError("Audio changed during validation")
+    return features(pcm)
+
+
+def reviewed(labels, *, evaluation_rows=None, split="validation"):
     """Validate every row before fitting. Bound this CPU experiment to tiny sets."""
     duration = 0
     for row in read_labels(labels):
+        if evaluation_rows is not None and row["split"] == split:
+            if row["duration_s"] > 20 or len(row["normalized"]) > 2000:
+                raise ValueError("Use short clips for the CPU pilot")
+            evaluation_rows.append(row)
         if row["split"] != "train":
             continue
         duration += row["duration_s"]
         if row["duration_s"] > 20 or duration > 120:
             raise ValueError("Use clips up to 20 s and a training batch up to 120 s")
-        with wave.open(str(labels.resolve().parent / row["path"])) as wav:
-            pcm = wav.readframes(row["samples"])
-        if hashlib.sha256(pcm).hexdigest() != row["pcm_sha256"]:
-            raise ValueError("Training audio changed during validation")
-        yield features(pcm), row["normalized"]
+        yield read_features(labels.resolve().parent, row), row["normalized"]
 
 
 def prepare(examples):

@@ -35,6 +35,26 @@ blocks, causal 4× subsampling and masked attention. Training processes full
 clips with a dense mask. Keep recordings and checkpoints under the ignored
 artifacts folder.
 
+## Score a checkpoint
+
+```sh
+python -m speech_engine.evaluation asr_artifacts/tones.pt
+python -m speech_engine.evaluation asr_artifacts/tiny.pt --labels asr_artifacts/pilot/labels.jsonl
+```
+
+The first command measures generated training tones only. For reviewed speech,
+use a single labels file with the original training rows in order and separate
+validation speakers. The evaluator checks the training fingerprint, uses the
+saved normalization statistics and resets the streaming decoder for every clip.
+It scores validation by default. Add `--split train` to measure memorization.
+The final test split stays out of these experiments.
+
+Each language group reports exact matches and total edit counts divided by
+total reference units. CER counts Unicode code points including spaces after
+NFC and whitespace normalization. WER counts whitespace-separated words.
+Case and punctuation matter. Invalid UTF-8 predictions become replacement
+characters. Error rates are fractions and can exceed one due to insertions.
+
 ## Replay through the cached encoder
 
 Load the weights into a `TinyCTC` in evaluation mode. Create a separate
