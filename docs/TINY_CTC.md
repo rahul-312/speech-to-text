@@ -1,0 +1,55 @@
+# CPU training check
+
+The small Conformer runs separately from the application. Install the speech
+requirements in a training environment and add CPU PyTorch. The local check
+used Python 3.13 and PyTorch 2.16.0+cpu.
+
+```sh
+python -m pip install -r speech_engine/requirements.txt
+python -m pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+python -m speech_engine.training asr_artifacts/tones.pt --steps 100
+python -m speech_engine.training asr_artifacts/tones.pt --resume --steps 10
+python -m unittest discover -s speech_engine -t .
+```
+
+The default batch uses two generated tone sequences in opposite orders,
+with arbitrary character labels. Exact matches check CTC wiring only.
+For a small set of [reviewed recordings](DATASET.md), use a fresh checkpoint.
+
+```sh
+python -m speech_engine.training asr_artifacts/tiny.pt --labels asr_artifacts/pilot/labels.jsonl
+```
+
+All labels pass through the dataset validator. Only training examples
+contribute characters, feature means, standard deviations and gradients.
+The CPU experiment holds up to 120 seconds of training features in memory,
+with at most 20 seconds per training clip. Each optimizer step traverses
+the complete batch one utterance at a time. The exact count measures
+memorization on that batch. Use separate speakers to measure generalization
+in a later experiment.
+
+Use only trusted local checkpoints. Resume adds steps and requires the same
+training features and labels in the same order. Checkpoints include the model,
+optimizer, vocabulary and per-bin normalization. The encoder uses two width-64
+blocks, causal 4× subsampling and masked attention. Training processes full
+clips with a dense mask. Keep recordings and checkpoints under the ignored
+artifacts folder.
+
+## Replay through the cached encoder
+
+Load the weights into a `TinyCTC` in evaluation mode. Create a separate
+`EncoderStream` and `GreedyStream` from `speech_engine.streaming` per
+recording. Pass normalized frames shaped `[time, 80]` to the encoder with
+`(features - mean) / std` using the checkpoint statistics. Send every
+returned logits tensor to the greedy decoder. Set `final=True` on the
+last encoder call, including an empty tail, to flush pending frames.
+Accumulate token IDs and decode them with the checkpoint vocabulary.
+These experimental modules run separately from Django.
+
+The encoder processes 16 input frames per chunk and retains up to 16
+attention steps and six convolution steps per block. A local one-thread
+CPU check used 1,000 generated frames, 16-frame updates, one warm-up and
+five timed runs with the 110-step tone checkpoint. Median time for all
+updates fell from 485.2 ms with repeated prefix inference to 105.6 ms with
+caching. The largest absolute logit difference was 0.00000287 or less.
+These timings exclude audio processing, networking and UI rendering.

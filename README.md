@@ -9,6 +9,10 @@ Read-aloud switches voices by script and depends on device voices.
 The Gemini integration has been removed. The current preview uses our own
 NumPy feature extractor and requires no transcription API key or model weights.
 
+For local research, see [dataset preparation](docs/DATASET.md) and the
+[tiny Conformer training and cached inference check](docs/TINY_CTC.md).
+The training check uses generated tones by default and runs separately from the app.
+
 [Audio specifications](#audio-specifications) · [Performance](#performance) · [Run locally](#run-locally) · [API](#api)
 
 ## What works today
@@ -40,6 +44,7 @@ previews. Existing transcripts remain available.
 | Browser audio | MediaDevices, Web Audio, AudioWorklet, HTML audio player | Microphone capture, conversion, WAV decoding and temporary playback |
 | Server | Python 3.13, Django 6.1, Django REST Framework, Channels | Owner-scoped history and Django session authentication |
 | Feature extraction | NumPy 2.2.6, Python `wave` and `time.perf_counter` | Log-Mel features, offline WAV replay and timings |
+| Optional research tools | PyTorch 2.16.0+cpu and soundfile 0.13.1 | Local training, cached inference and dataset conversion outside the web app |
 | Storage | PostgreSQL via psycopg, optional SQLite for tests | Transcript metadata and text segments |
 | Serving | Daphne during development, Uvicorn and WhiteNoise in Docker | ASGI requests, WebSockets and built frontend assets |
 | Verification | unittest, pytest, Vitest, Ruff, Oxlint | Audio correctness, API and socket behavior, frontend logic and linting |
@@ -58,6 +63,61 @@ Exact dependencies are in [backend requirements](requirements.txt),
 | WebSocket messages and limits | [consumers.py](backend/transcriptions/consumers.py) handles authentication and socket lifecycle. [session.py](backend/transcriptions/session.py) owns buffering, pause, Stop and timeouts. |
 | Preview or future recognition | [feature_preview.py](backend/transcriptions/feature_preview.py) sends temporary summaries. Implement the [recognizer interface](backend/transcriptions/transcriber.py) to use [recognition.py](backend/transcriptions/recognition.py) for interim events and saved segments. |
 | History | [DRF views](backend/transcriptions/views.py) and [serializers](backend/transcriptions/serializers.py) handle saved text independently of recording. |
+| Speech research | [Model](speech_engine/model.py), [training](speech_engine/training.py) and [streaming inference](speech_engine/streaming.py) run independently of Django. |
+
+## Custom ASR experiment
+
+**The model has learned two generated tone sequences. Human speech accuracy
+is still unknown.** The experiment starts from random weights, uses no hosted
+recognition services or pretrained models and runs outside the recording UI.
+
+### Speech collected for review
+
+| Source | Clips | Duration | 80-bin log-Mel frames | Proposed use |
+| --- | ---: | ---: | ---: | --- |
+| [Mini LibriSpeech](https://www.openslr.org/31/) English | 20 | 4 min 19 s | 25,874 | 12 train, 4 validation, 4 test across 5 distinct speakers |
+| [Google FLEURS](https://huggingface.co/datasets/google/fleurs) Hindi | 239 | 42 min 45 s | 256,273 | Development split reserved for validation |
+| **Total** | **259** | **47 min 4 s** | **282,147** | **0 clips used for training** |
+
+All 259 local WAVs passed PCM hash, sample-count and finite-feature checks.
+Six Hindi labels need script review and three recordings reached full scale.
+These flags guide listening checks. Every audio and transcript pair still
+needs review. Individual consent remains unconfirmed and the Hindi metadata
+lacks speaker IDs. The [dataset guide](docs/DATASET.md) covers source credits,
+licenses, conversion and the requirements for a training release.
+
+### Model and training results
+
+| Component | Local CPU experiment |
+| --- | --- |
+| Encoder | 2 causal Conformer blocks, width 64, 4 attention heads, 4× temporal subsampling |
+| Input | 80 log-Mel bins per 10 ms step, normalized using training-only means and standard deviations |
+| Streaming | 16 input frames per 160 ms chunk, up to 16 cached attention steps and 6 convolution steps per block |
+| Training | AdamW, CTC loss, learning rate 0.002, seed 42, 237,763 trainable parameters with the two-character tone vocabulary |
+| Decoder | Incremental greedy CTC with blank removal and repeat handling across chunks |
+| Result | 2 of 2 training sequences decoded exactly at step 100 and again after 10 resumed steps and checkpoint reload |
+
+Follow the [CPU setup and training instructions](docs/TINY_CTC.md) first.
+Run these commands from the repository root with a fresh checkpoint path.
+
+```sh
+python -m speech_engine.training asr_artifacts/tones.pt --steps 100
+python -m speech_engine.training asr_artifacts/tones.pt --resume --steps 10
+```
+
+The checkpoint stores weights, optimizer state, step count, vocabulary,
+normalization statistics and a training batch fingerprint. The small CPU
+experiment accepts reviewed training clips up to 20 seconds each and
+120 seconds in total. Datasets and checkpoints stay outside Git and Docker.
+
+### Cached inference benchmark
+
+On one CPU thread, processing 1,000 generated feature frames in 16-frame
+updates took **485.2 ms** when recomputing each prefix and **105.6 ms**
+with caching, a **4.59× speedup**. These are median totals for a full sequence
+over five timed runs after one warm-up. The maximum absolute difference in
+output logits was below 0.000003. This measures encoder and output-head
+compute only. It excludes audio extraction, networking, decoding and UI time.
 
 ## Audio specifications
 
@@ -298,6 +358,17 @@ including pauses, and 20 seconds without audio unless paused.
 
 ## Tests and checks
 
+Local verification for the initial Conformer experiment used the optional
+training and audio dependencies. The default environment skips tests that
+require those libraries.
+
+| Check | Result |
+| --- | --- |
+| Speech engine | 27 passed, including causal output, cache equivalence, checkpoint resume and held-out data isolation |
+| Backend with SQLite | 65 passed, 3 PostgreSQL-specific tests skipped |
+| Frontend | 42 passed |
+| Ruff, Oxlint, TypeScript and Vite production build | Passed |
+
 Run each block from the repository root. Activate the Python environment first.
 
 ```sh
@@ -384,8 +455,10 @@ and playback, unplug the mic and confirm the session releases the device.
 
 The [dataset guide](docs/DATASET.md) covers recording multilingual clips,
 checking speaker splits and building a versioned manifest and tokenizer.
-The first real recordings still need a listening audit. Model training,
-streaming decoding and automatic transcript saving are still ahead.
+Review the staged audio and permissions, collect consented Hindi, English
+and code-switched speech, then train on a small reviewed batch. Measure
+character and word error rates on unseen speakers before connecting the
+decoder to Django Channels and enabling automatic transcript saving.
 
 See the [streaming ASR plan](docs/STREAMING_ASR_PLAN.md) and
 [free cloud setup](docs/FREE_CLOUD_SETUP.md). Keep private audio under
