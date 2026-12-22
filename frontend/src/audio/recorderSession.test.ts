@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { RecorderSession } from './recorderSession'
+import { CHUNK, MAX_EARLY_CHUNKS, SAMPLE_BYTES } from './format'
 import { capture } from './microphone'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -85,4 +86,27 @@ test('immediate PCM is delivered once in order, including the final flush after 
   session.audio(frames[2])
   session.dispose()
   expect(socket.audio.mock.calls).toEqual(frames.map(frame => [frame]))
+})
+
+test('pre-socket overflow closes capture and disposes a late microphone without connecting', async () => {
+  vi.stubGlobal('AudioContext', class { resume = vi.fn(); close = vi.fn() })
+  const session = new RecorderSession()
+  const connect = vi.fn()
+  const mic = { stop: vi.fn(), dispose: vi.fn() }
+  await session.initialize(connect, async () => {
+    for (let i = 0; i < MAX_EARLY_CHUNKS; i++)
+      expect(session.audio(new ArrayBuffer(CHUNK * SAMPLE_BYTES))).toBe(true)
+    expect(session.audio(new ArrayBuffer(2))).toBe(false)
+    return mic
+  })
+  expect(session.ctx.close).toHaveBeenCalledOnce()
+  expect(mic.dispose).toHaveBeenCalledExactlyOnceWith(false)
+  expect(connect).not.toHaveBeenCalled()
+})
+
+test('a single oversized pre-socket chunk cannot bypass the memory bound', () => {
+  vi.stubGlobal('AudioContext', class { close = vi.fn() })
+  const session = new RecorderSession()
+  expect(session.audio(new ArrayBuffer(CHUNK * SAMPLE_BYTES + 2))).toBe(false)
+  expect(session.ctx.close).toHaveBeenCalledOnce()
 })

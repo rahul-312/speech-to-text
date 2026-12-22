@@ -1,8 +1,6 @@
 import { api, SESSION_EXPIRED } from '../api'
 import type { ServerEvent } from '../recorderState'
-import { CHUNK_MS, CHUNK, SAMPLE_BYTES } from './format'
-
-const MAX_EARLY_CHUNKS = 15000 / CHUNK_MS
+import { MAX_EARLY_CHUNKS, CHUNK, SAMPLE_BYTES } from './format'
 
 // Capture can begin before the server has authenticated the session.
 export function previewSocket(onEvent: (event: ServerEvent) => void, onClose: () => void) {

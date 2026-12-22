@@ -201,3 +201,20 @@ async def test_exact_limit_replays_once_and_preserves_started_response(settings,
     await asgi.bounded_http({"path": URL}, receive, send)
     assert send.await_count == 2
     assert send.await_args_list[0].args[0]["status"] == 200
+
+
+@pytest.mark.parametrize("body", [b"", b"test"])
+async def test_single_event_is_forwarded_without_copying(body, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from config import asgi
+
+    event = {"type": "http.request", "body": body}
+
+    async def consume(scope, read, send):
+        assert await read() is event
+        assert (await read())["type"] == "http.disconnect"
+
+    monkeypatch.setattr(asgi, "http_app", consume)
+    receive = AsyncMock(side_effect=[event, {"type": "http.disconnect"}])
+    await asgi.bounded_http({"path": URL, "method": "GET"}, receive, AsyncMock())

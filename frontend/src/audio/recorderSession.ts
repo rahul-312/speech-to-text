@@ -1,3 +1,4 @@
+import { CHUNK, MAX_EARLY_CHUNKS, SAMPLE_BYTES } from './format'
 import type { capture } from './microphone'
 import type { previewSocket } from './previewSocket'
 import type { playReplay } from '../replay'
@@ -12,10 +13,18 @@ export class RecorderSession {
 
   private early: ArrayBuffer[] = []
 
-  audio(pcm: ArrayBuffer) {
-    if (this.released) return
-    if (this.socket) this.socket.audio(pcm)
-    else this.early.push(pcm)
+  audio(pcm: ArrayBuffer): boolean {
+    if (this.released) return false
+    if (this.socket) {
+      this.socket.audio(pcm)
+    } else {
+      if (this.early.length >= MAX_EARLY_CHUNKS || pcm.byteLength > CHUNK * SAMPLE_BYTES) {
+        this.release()
+        return false
+      }
+      this.early.push(pcm)
+    }
+    return true
   }
 
   async initialize(connect: () => ReturnType<typeof previewSocket>, startMic?: () => ReturnType<typeof capture>) {

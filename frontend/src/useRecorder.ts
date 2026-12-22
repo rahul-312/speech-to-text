@@ -52,7 +52,12 @@ export function useRecorder() {
       const startMic = () => capture(live.ctx, {
         audio(pcm, ms, peak) {
           if (!active()) return
-          live.audio(pcm)
+          if (!live.audio(pcm)) {
+            dispose()
+            dispatch({ type: 'error', message: 'Microphone startup buffer exceeded. Please retry.' })
+            dispatch({ type: 'closed' })
+            return
+          }
           setElapsed(ms)
           setLevel(peak)
         },

@@ -23,17 +23,24 @@ async def _protected_write(operation):
             return await operation
 
     task = asyncio.create_task(write())
-    cancelled = False
+    cancellation = None
+    while not task.done():
+        try:
+            # wait() leaves the child running and does not raise its exception.
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancellation = cancellation or exc
+
     try:
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancelled = True
-        return task.result()
-    finally:
-        if cancelled:
-            raise asyncio.CancelledError
+        result = task.result()
+    except Exception as failure:
+        if cancellation is None:
+            raise
+        log.exception("Persistence failed during recording cancellation")
+        raise cancellation from failure
+    if cancellation is not None:
+        raise cancellation
+    return result
 
 
 class Recognition:

@@ -19,29 +19,37 @@ async def bounded_http(scope, receive, send):
         return await http_app(scope, receive, send)
     # Decide before dispatch so exactly one application owns the response.
     limit = settings.MAX_API_BODY_BYTES
-    body = bytearray()
     for name, value in scope.get("headers", ()):
         if name.lower() == b"content-length" and value.isdigit():
             digits = value.lstrip(b"0") or b"0"
             if len(digits) > len(str(limit)) or int(digits) > limit:
                 return await too_large(send)
-    while True:
-        event = await receive()
-        if event["type"] == "http.disconnect":
-            return
-        chunk = event.get("body", b"")
-        if len(body) + len(chunk) > limit:
-            return await too_large(send)
-        body.extend(chunk)
-        if not event.get("more_body", False):
-            break
+    event = await receive()
+    if event["type"] == "http.disconnect":
+        return
+    first = event.get("body", b"")
+    if len(first) > limit:
+        return await too_large(send)
+    # Most requests arrive in one event. Allocate only for chunked bodies.
+    if event.get("more_body", False):
+        body = bytearray(first)
+        while event.get("more_body", False):
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+            chunk = event.get("body", b"")
+            if len(body) + len(chunk) > limit:
+                return await too_large(send)
+            body.extend(chunk)
+        event = {"type": "http.request", "body": bytes(body), "more_body": False}
+        del body
 
     async def replay():
-        nonlocal body
-        if body is None:
+        nonlocal event
+        if event is None:
             return await receive()
-        data, body = body, None
-        return {"type": "http.request", "body": bytes(data), "more_body": False}
+        current, event = event, None
+        return current
 
     await http_app(scope, replay, send)
 

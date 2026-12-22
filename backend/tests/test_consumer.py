@@ -469,3 +469,26 @@ async def test_disconnect_after_stop_while_sending(engine, monkeypatch):
     await closing
     item = await Transcription.objects.aget()
     assert item.status == "interrupted" and item.duration_ms == 100
+
+
+async def test_cancelled_write_logs_database_failure(caplog):
+    from django.db import DatabaseError
+
+    from transcriptions.recognition import _protected_write
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+    failure = DatabaseError("simulated database failure")
+
+    async def write():
+        entered.set()
+        await resume.wait()
+        raise failure
+
+    task = asyncio.create_task(_protected_write(write()))
+    await entered.wait()
+    task.cancel("recording stopped")
+    resume.set()
+    with pytest.raises(asyncio.CancelledError) as cancelled:
+        await task
+    assert cancelled.value.__cause__ is failure
+    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)

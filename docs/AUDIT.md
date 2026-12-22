@@ -141,3 +141,25 @@ were verified locally after that run.
 PostgreSQL passed 65 backend tests. SQLite passed 62 and skipped the three
 PostgreSQL contention tests. All 37 frontend tests and 16 engine tests passed,
 along with Ruff, Oxlint, TypeScript and the Vite production build.
+
+## Follow-up on protected writes and capture startup
+
+The cancellation regression reproduced a missing database error before the
+fix. A failed protected write now logs the original exception and chains it
+to the caller's cancellation. The pre-socket buffer holds at most 150 chunks
+of 3,200 bytes each. Overflow closes the audio context and discards a late
+microphone handle. A mounted React test using jsdom and a mocked permission
+prompt verifies that cancelling before permission resolves stops the late
+track, opens no socket and leaves the recording page idle.
+
+The API wrapper now passes a single ASGI event through unchanged after
+checking its size. A paired local microbenchmark compared the previous and
+updated wrappers with a one-read stub, using seven runs per case. Median
+wrapper time fell from 4.11 to 3.34 microseconds for empty requests (20,000
+calls per run) and from 1,225 to 2.14 microseconds for a preallocated 1 MiB
+event (100 calls per run). These figures exclude network transport, Django
+and parsing. Both oversized fixed-length and chunked requests returned 413
+through Uvicorn.
+
+The updated suite passed 68 backend tests on PostgreSQL, 65 on SQLite with
+three PostgreSQL-only skips, 40 frontend tests and 16 engine tests.
