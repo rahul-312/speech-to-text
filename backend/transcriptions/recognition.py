@@ -12,6 +12,28 @@ from .models import Segment, Transcription
 from .session import AudioSession
 
 log = logging.getLogger(__name__)
+WRITE_TIMEOUT = 5
+
+
+async def _protected_write(operation):
+    """Finish a bounded persistence step before propagating caller cancellation."""
+
+    async def write():
+        async with asyncio.timeout(WRITE_TIMEOUT):
+            return await operation
+
+    task = asyncio.create_task(write())
+    cancelled = False
+    try:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+        return task.result()
+    finally:
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 class Recognition:
@@ -23,6 +45,13 @@ class Recognition:
         self.pending = ""
         self.item = None
 
+    async def _create(self, title, owner):
+        self.item = await Transcription.objects.acreate(
+            owner=owner,
+            title=title or timezone.now().strftime("Recording %d %b %Y, %H:%M UTC"),
+            status=Transcription.Status.RECORDING,
+        )
+
     async def run(self, title, owner):
         status = Transcription.Status.INTERRUPTED
         try:
@@ -30,14 +59,13 @@ class Recognition:
             async with AsyncExitStack() as stack:
                 async with asyncio.timeout(15):
                     engine = await stack.enter_async_context(transcriber.open_transcriber())
-                self.item = await Transcription.objects.acreate(
-                    owner=owner,
-                    title=title or timezone.now().strftime("Recording %d %b %Y, %H:%M UTC"),
-                    status=Transcription.Status.RECORDING,
-                )
+                await _protected_write(self._create(title, owner))
                 await self.emit("ready", id=str(self.item.id), max_ms=settings.MAX_RECORDING_MS)
                 if await self._stream(engine):
                     status = Transcription.Status.COMPLETED
+        except asyncio.CancelledError:
+            status = Transcription.Status.INTERRUPTED
+            raise
         except transcriber.EngineUnavailable:
             await self.emit("error", code="unavailable", message="Transcription paused.")
         except Exception as exc:
@@ -46,7 +74,9 @@ class Recognition:
         finally:
             self.session.stopping = True
             try:
-                await self._finalize(status)
+                if self.session.aborted:
+                    status = Transcription.Status.INTERRUPTED
+                await _protected_write(self._finalize(status))
             except Exception:
                 log.exception("Could not finalize transcription")
                 status = Transcription.Status.INTERRUPTED

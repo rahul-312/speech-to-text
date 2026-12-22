@@ -44,3 +44,45 @@ test('a late permission grant releases tracks after the context closes', async (
   expect(stop).toHaveBeenCalledOnce()
   expect(events.audio).not.toHaveBeenCalled()
 })
+
+test('stop while waiting for permission disposes a late microphone and skips connection', async () => {
+  vi.stubGlobal('AudioContext', class { resume = vi.fn(); close = vi.fn() })
+  const session = new RecorderSession()
+  const connect = vi.fn()
+  const mic = { dispose: vi.fn(), stop: vi.fn() }
+  const pending = session.initialize(connect, async () => {
+    session.stop()
+    return mic
+  })
+  await pending
+  expect(mic.dispose).toHaveBeenCalledExactlyOnceWith(false)
+  expect(connect).not.toHaveBeenCalled()
+  expect(session.ctx.close).toHaveBeenCalledOnce()
+})
+
+test('stop during context resume skips capture and connection', async () => {
+  vi.stubGlobal('AudioContext', class { resume = vi.fn(); close = vi.fn() })
+  const session = new RecorderSession()
+  const connect = vi.fn(), startMic = vi.fn()
+  const pending = session.initialize(connect, startMic)
+  session.stop()
+  await pending
+  expect(connect).not.toHaveBeenCalled()
+  expect(startMic).not.toHaveBeenCalled()
+})
+
+test('immediate PCM is delivered once in order, including the final flush after Stop', async () => {
+  vi.stubGlobal('AudioContext', class { resume = vi.fn(); close = vi.fn() })
+  const session = new RecorderSession()
+  const socket = { audio: vi.fn(), close: vi.fn(), pause: vi.fn(), stop: vi.fn() }
+  const frames = [new ArrayBuffer(4), new ArrayBuffer(6), new ArrayBuffer(2)]
+  await session.initialize(() => socket, async () => {
+    session.audio(frames[0])
+    return { dispose: vi.fn(), stop: vi.fn() }
+  })
+  session.audio(frames[1])
+  session.stop()
+  session.audio(frames[2])
+  session.dispose()
+  expect(socket.audio.mock.calls).toEqual(frames.map(frame => [frame]))
+})

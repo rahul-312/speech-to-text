@@ -70,9 +70,9 @@ export default function Record() {
               <button className="btn rounded-3xl px-5" onClick={() => void togglePause()}>{paused ? 'Resume' : 'Pause'}</button>
             )}
             <button className={`btn flex items-center gap-2 rounded-3xl px-6 py-3 ${active ? 'btn-danger' : 'btn-primary'}`}
-              disabled={locked || (replay && !buffer)} onClick={() => active ? stop() : void start(buffer)}>
+              disabled={phase === 'stopping' || (replay && !buffer)} onClick={() => active || locked ? stop() : void start(buffer)}>
               {active ? <Square className="size-4" /> : <Icon className="size-5" />}
-              {active ? 'Stop' : replay ? 'Replay' : recording ? 'Record again' : 'Start recording'}
+              {phase === 'connecting' ? 'Cancel' : active ? 'Stop' : replay ? 'Replay' : recording ? 'Record again' : 'Start recording'}
             </button>
           </div>
         </div>

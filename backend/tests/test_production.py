@@ -59,3 +59,62 @@ def test_startup_preserves_other_workers_recordings():
     old.refresh_from_db()
     assert live.status == "recording"
     assert old.status == "interrupted"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("code", ["23505", "40001", "40P01"])
+def test_reservation_retries_after_rollback(code):
+    from django.db import DatabaseError, transaction
+
+    from transcriptions.db import retry_reservation
+
+    attempts = []
+
+    @retry_reservation
+    @transaction.atomic
+    def reserve():
+        attempts.append(1)
+        if len(attempts) == 1:
+            Transcription.objects.create(title="must roll back")
+            cause = Exception()
+            cause.sqlstate = code
+            raise DatabaseError from cause
+        return True
+
+    assert reserve()
+    assert len(attempts) == 2
+    assert not Transcription.objects.exists()
+
+
+@pytest.mark.parametrize(("code", "count"), [("23505", 3), ("23503", 1)])
+def test_reservation_retry_limit(code, count):
+    from django.db import DatabaseError
+
+    from transcriptions.db import retry_reservation
+
+    attempts = []
+
+    @retry_reservation
+    def reserve():
+        attempts.append(1)
+        cause = Exception()
+        cause.sqlstate = code
+        raise DatabaseError from cause
+
+    with pytest.raises(DatabaseError):
+        reserve()
+    assert len(attempts) == count
+
+
+@pytest.mark.django_db
+def test_account_lockout_does_not_slide(settings, monkeypatch):
+    from transcriptions import accounts
+
+    settings.LOGIN_ATTEMPTS = 1
+    now = timezone.now()
+    monkeypatch.setattr(accounts.timezone, "now", lambda: now)
+    assert accounts.reserve_attempt("192.0.2.1", "alice")[0]
+    now += timedelta(seconds=59)
+    assert accounts.reserve_attempt("192.0.2.2", "ALICE")[1] == 1
+    now += timedelta(seconds=2)
+    assert accounts.reserve_attempt("192.0.2.3", "alice")[0]

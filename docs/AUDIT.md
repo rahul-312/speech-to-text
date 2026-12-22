@@ -121,3 +121,23 @@ slots.py, admin.py, models.py, migration 0002, frontend/vite.config.ts and the
 database settings and test scripts. The old permissions.py and browser
 passcode helpers were retired. The container smoke test uses isolated
 PostgreSQL. A real Docker build and hosted ingress remain unverified.
+
+## Follow-up review of cancellation and contention
+
+The previous [GitHub run](https://github.com/rahul-312/speech-to-text/actions/runs/51036044338)
+passed the dependency scans and Docker smoke test. The following changes
+were verified locally after that run.
+
+| Finding | Verification and change |
+| --- | --- |
+| HTTP response lifecycle | Django normally reads the body first. No double response was observed. The ASGI wrapper now validates the declared length and buffers up to 1 MiB of API body before dispatch. Oversized requests never enter Django. Fixed-length JSON and chunked uploads returned 413 on local Uvicorn. |
+| Login reservations | No first-insert failure reproduced. PostgreSQL tests used 16 concurrent requests per case with a three-attempt budget. Shared address and shared username each produced three 401s and thirteen 429s. A targeted account can still be locked for the remainder of its fixed 60-second window. |
+| Recording slots | Twenty-four simultaneous claims on four slots produced four owners. Login and slot reservations now retry escaped unique conflicts, serialization failures and deadlocks up to twice outside caller-owned transactions. |
+| Recorder initialization | The original connecting UI disabled Stop. Cancel now releases the context and rejects late microphone handles. Immediate PCM is buffered until the transport attaches. Mock tests cover resume, permission delay and first and last samples. |
+| Ingress | The local pending cap remains per worker. [Ingress configuration](INGRESS.md) is an example awaiting deployment and validation. |
+| Cancellation | Creation and finalization each have a five-second cooperative timeout. Cancellation before completion marks the row interrupted. Cancellation during final persistence lets the selected status commit before propagating. A stalled database or process crash can still require recovery. |
+| Abort during drain | A late abort now overrides queued Stop while preserving accepted audio. Tests exercise send, finish and WebSocket disconnect during a slow write. |
+
+PostgreSQL passed 65 backend tests. SQLite passed 62 and skipped the three
+PostgreSQL contention tests. All 37 frontend tests and 16 engine tests passed,
+along with Ruff, Oxlint, TypeScript and the Vite production build.

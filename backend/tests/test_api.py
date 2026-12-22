@@ -150,3 +150,54 @@ async def test_chunked_api_size_limit(settings):
         await app.send_input({"type": "http.request", "body": b"x" * 6, "more_body": more})
     assert (await app.receive_output())["status"] == 413
     await app.wait()
+
+
+@pytest.mark.parametrize("declared", [True, False])
+async def test_oversized_json_never_dispatches(declared, settings, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from config import asgi
+
+    settings.MAX_API_BODY_BYTES = 8
+    headers = [(b"content-type", b"application/json")]
+    if declared:
+        headers.append((b"content-length", b"14"))
+    django = AsyncMock()
+    monkeypatch.setattr(asgi, "http_app", django)
+    receive = AsyncMock(return_value={"type": "http.request", "body": b'{"text":"abc"}'})
+    send = AsyncMock()
+    await asgi.bounded_http({"path": URL, "headers": headers}, receive, send)
+    assert receive.await_count == (0 if declared else 1)
+    django.assert_not_awaited()
+    assert [c.args[0]["type"] for c in send.await_args_list] == [
+        "http.response.start",
+        "http.response.body",
+    ]
+    assert send.await_args_list[0].args[0]["status"] == 413
+
+
+async def test_exact_limit_replays_once_and_preserves_started_response(settings, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from config import asgi
+
+    settings.MAX_API_BODY_BYTES = 4
+    receive = AsyncMock(
+        side_effect=[
+            {"type": "http.request", "body": b"ab", "more_body": True},
+            {"type": "http.request", "body": b"cd"},
+            {"type": "http.disconnect"},
+        ]
+    )
+
+    async def early_response(scope, read, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        assert (await read())["body"] == b"abcd"
+        assert (await read())["type"] == "http.disconnect"
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    monkeypatch.setattr(asgi, "http_app", early_response)
+    send = AsyncMock()
+    await asgi.bounded_http({"path": URL}, receive, send)
+    assert send.await_count == 2
+    assert send.await_args_list[0].args[0]["status"] == 200

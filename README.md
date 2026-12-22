@@ -364,8 +364,10 @@ after this interval to recover recently crashed sessions if required.
 
 Failed login attempts share PostgreSQL counters across workers, keyed by
 client address and account. The session API returns 429 with Retry-After
-when either limit is reached. Apply separate connection rate limits at
-the ingress. Periodically run python manage.py clearsessions to discard
+when either limit is reached. A targeted account can be temporarily blocked
+even from another address. Rejected attempts do not extend the account window.
+Apply [WebSocket connection limits at the ingress](docs/INGRESS.md).
+Periodically run python manage.py clearsessions to discard
 expired database sessions. Session lifetime is 12 hours.
 
 Run `python -m scripts.check_container` with Docker available. It builds a
