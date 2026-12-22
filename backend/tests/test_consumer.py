@@ -368,8 +368,9 @@ async def test_session_cookie_revocation(settings, monkeypatch):
 
 async def test_expiring_shared_slots(settings):
     import uuid
+    from datetime import timedelta
 
-    from django.utils import timezone
+    from django.db.models.functions import Now
 
     from transcriptions import slots
     from transcriptions.models import RecordingSlot
@@ -379,7 +380,9 @@ async def test_expiring_shared_slots(settings):
     assert await slots.acquire(first)
     assert not await slots.acquire(second)
     assert await slots.renew(first)
-    await RecordingSlot.objects.aupdate(expires=timezone.now())
+    # SQLite's clock has millisecond precision. Avoid racing the next tick.
+    await RecordingSlot.objects.aupdate(expires=Now() - timedelta(seconds=1))
+    assert not await slots.renew(first)
     assert await slots.acquire(second)
     assert not await slots.renew(first)
     await slots.release(first)
