@@ -10,7 +10,6 @@ from .transcriber import AudioSink
 MAX_CHUNK_BYTES = 2_000 * BYTES_PER_MS
 STOP = object()
 PAUSE = object()
-ABORT = object()
 
 
 class AudioSession:
@@ -22,11 +21,13 @@ class AudioSession:
         self.max_send_ms = 0.0
         self.audio_ms = 0
         self.stopping = False
+        self.aborted = False
 
     async def stop(self, *, abort=False):
+        self.aborted |= abort
         if not self.stopping:
             self.stopping = True
-            self.queue.put_nowait(ABORT if abort else STOP)
+            self.queue.put_nowait(STOP)
 
     async def pause(self):
         if not self.stopping:
@@ -71,9 +72,6 @@ class AudioSession:
                 break
             if item is STOP:
                 break
-            if item is ABORT:
-                clean = False
-                break
             paused = item is PAUSE
             if paused:
                 continue
@@ -91,4 +89,4 @@ class AudioSession:
         self.stopping = True
         async with asyncio.timeout(settings.AUDIO_IO_TIMEOUT):
             await engine.finish()
-        return clean
+        return clean and not self.aborted

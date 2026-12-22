@@ -42,7 +42,7 @@ async def test_stop_drains_accepted_audio_only_once():
     await session.pause()
     await session.push(bytes(BYTES_PER_MS - 2))
     await session.stop()
-    await session.stop(abort=True)
+    await session.stop()
     await session.push(b"34")
     assert await session.pump(sink)
     assert sink.send.await_args_list == [call(b"12"), call(bytes(BYTES_PER_MS - 2))]
@@ -104,3 +104,27 @@ async def test_backlog_coalesces_only_intermediate_updates():
     assert emit.await_args.kwargs["samples"] == 32000
     assert emit.await_args.kwargs["frames"] == 199
     assert emit.await_args.kwargs["queue_depth"] == 0
+
+
+@pytest.mark.parametrize("stage", ["send", "finish"])
+async def test_abort_overrides_stop_during_drain(stage):
+    import asyncio
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args):
+        entered.set()
+        await resume.wait()
+
+    sink = AsyncMock()
+    getattr(sink, stage).side_effect = slow
+    session = AudioSession(AsyncMock())
+    await session.push(b"12")
+    await session.stop()
+    pump = asyncio.create_task(session.pump(sink))
+    await asyncio.wait_for(entered.wait(), 1)
+    await session.stop(abort=True)
+    resume.set()
+    assert not await pump
+    sink.send.assert_awaited_once_with(b"12")
+    sink.finish.assert_awaited_once()

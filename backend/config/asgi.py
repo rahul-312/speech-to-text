@@ -17,27 +17,52 @@ from transcriptions.consumers import TranscribeConsumer  # noqa: E402
 async def bounded_http(scope, receive, send):
     if not scope["path"].startswith("/api/"):
         return await http_app(scope, receive, send)
-    size = 0
+    # Decide before dispatch so exactly one application owns the response.
+    limit = settings.MAX_API_BODY_BYTES
+    for name, value in scope.get("headers", ()):
+        if name.lower() == b"content-length" and value.isdigit():
+            digits = value.lstrip(b"0") or b"0"
+            if len(digits) > len(str(limit)) or int(digits) > limit:
+                return await too_large(send)
+    event = await receive()
+    if event["type"] == "http.disconnect":
+        return
+    first = event.get("body", b"")
+    if len(first) > limit:
+        return await too_large(send)
+    # Most requests arrive in one event. Allocate only for chunked bodies.
+    if event.get("more_body", False):
+        body = bytearray(first)
+        while event.get("more_body", False):
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+            chunk = event.get("body", b"")
+            if len(body) + len(chunk) > limit:
+                return await too_large(send)
+            body.extend(chunk)
+        event = {"type": "http.request", "body": bytes(body), "more_body": False}
+        del body
 
-    async def read():
-        nonlocal size
-        message = await receive()
-        size += len(message.get("body", b""))
-        if size > settings.MAX_API_BODY_BYTES:
-            # Stop Django spooling the request, including chunked uploads.
-            return {"type": "http.disconnect"}
-        return message
+    async def replay():
+        nonlocal event
+        if event is None:
+            return await receive()
+        current, event = event, None
+        return current
 
-    await http_app(scope, read, send)
-    if size > settings.MAX_API_BODY_BYTES:
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 413,
-                "headers": [(b"content-type", b"application/json")],
-            }
-        )
-        await send({"type": "http.response.body", "body": b'{"detail":"Request too large."}'})
+    await http_app(scope, replay, send)
+
+
+async def too_large(send):
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [(b"content-type", b"application/json")],
+        }
+    )
+    await send({"type": "http.response.body", "body": b'{"detail":"Request too large."}'})
 
 
 application = ProtocolTypeRouter(

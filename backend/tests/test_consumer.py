@@ -389,3 +389,106 @@ async def test_expiring_shared_slots(settings):
     assert await slots.renew(second)
     await slots.release(second)
     assert not await RecordingSlot.objects.aexists()
+
+
+@pytest.mark.parametrize("stage", ["create", "stream", "finalize"])
+async def test_cancellation_preserves_recording_status(engine, stage, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from transcriptions.recognition import Recognition
+    from transcriptions.session import AudioSession
+
+    owner = await User.objects.acreate(username="cancel")
+    session = AudioSession(AsyncMock())
+    recognition = Recognition(session, AsyncMock())
+    entered, resume = asyncio.Event(), asyncio.Event()
+    if stage == "stream":
+
+        async def emit(kind, **data):
+            if kind == "ready":
+                entered.set()
+
+        recognition.emit = emit
+    else:
+        method = "_create" if stage == "create" else "_finalize"
+        original = getattr(recognition, method)
+
+        async def paused(*args):
+            entered.set()
+            await resume.wait()
+            await original(*args)
+
+        monkeypatch.setattr(recognition, method, paused)
+        if stage == "finalize":
+            await session.stop()
+
+    task = asyncio.create_task(recognition.run("cancelled", owner))
+    await asyncio.wait_for(entered.wait(), 3)
+    task.cancel()
+    await asyncio.sleep(0)
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 3)
+    item = await Transcription.objects.aget(owner=owner)
+    assert item.status == ("completed" if stage == "finalize" else "interrupted")
+
+
+async def test_persistence_timeout_cancels_stalled_cleanup(monkeypatch):
+    from transcriptions import recognition
+
+    monkeypatch.setattr(recognition, "WRITE_TIMEOUT", 0.01)
+    with pytest.raises(TimeoutError):
+        await recognition._protected_write(asyncio.Event().wait())
+
+
+async def test_disconnect_after_stop_while_sending(engine, monkeypatch):
+    sending, resume, aborted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    from transcriptions.session import AudioSession
+
+    original_stop = AudioSession.stop
+
+    async def observe_stop(self, *, abort=False):
+        await original_stop(self, abort=abort)
+        if abort:
+            aborted.set()
+
+    async def slow(self, pcm):
+        sending.set()
+        await resume.wait()
+
+    monkeypatch.setattr(AudioSession, "stop", observe_stop)
+    monkeypatch.setattr(engine, "send", slow)
+    ws = await start()
+    await until(ws, "ready")
+    await ws.send_to(bytes_data=CHUNK)
+    await asyncio.wait_for(sending.wait(), 2)
+    await ws.send_json_to({"type": "stop"})
+    closing = asyncio.create_task(ws.disconnect(timeout=5))
+    await asyncio.wait_for(aborted.wait(), 2)
+    resume.set()
+    await closing
+    item = await Transcription.objects.aget()
+    assert item.status == "interrupted" and item.duration_ms == 100
+
+
+async def test_cancelled_write_logs_database_failure(caplog):
+    from django.db import DatabaseError
+
+    from transcriptions.recognition import _protected_write
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+    failure = DatabaseError("simulated database failure")
+
+    async def write():
+        entered.set()
+        await resume.wait()
+        raise failure
+
+    task = asyncio.create_task(_protected_write(write()))
+    await entered.wait()
+    task.cancel("recording stopped")
+    resume.set()
+    with pytest.raises(asyncio.CancelledError) as cancelled:
+        await task
+    assert cancelled.value.__cause__ is failure
+    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)

@@ -7,6 +7,7 @@ from channels.db import database_sync_to_async
 from django.conf import settings
 from django.db.models.functions import Now
 
+from .db import retry_reservation
 from .models import RecordingSlot
 
 LEASE = timedelta(seconds=45)
@@ -14,6 +15,7 @@ RENEW_SECONDS = 15
 
 
 @database_sync_to_async
+@retry_reservation
 def acquire(token: uuid.UUID):
     # A unique slot number arbitrates concurrent inserts. An expired slot
     # changes hands only if the expiry predicate still holds at UPDATE time.
