@@ -10,7 +10,8 @@ class SegmentInline(admin.TabularInline):
 
 @admin.register(Transcription)
 class TranscriptionAdmin(admin.ModelAdmin):
-    list_display = ["title", "status", "duration_ms", "created_at"]
+    list_display = ["owner", "title", "status", "duration_ms", "created_at"]
+    raw_id_fields = ["owner"]
     list_filter = ["status"]
     search_fields = ["title", "segments__text"]
     inlines = [SegmentInline]

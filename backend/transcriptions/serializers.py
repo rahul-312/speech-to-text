@@ -3,8 +3,12 @@ from rest_framework import serializers
 
 from .models import Segment, Transcription
 
+MAX_TEXT_LENGTH = 100_000
+
 
 class SegmentSerializer(serializers.ModelSerializer):
+    text = serializers.CharField(max_length=MAX_TEXT_LENGTH)
+
     class Meta:
         model = Segment
         fields = ["id", "seq", "text", "original_text", "start_ms", "end_ms"]
@@ -23,7 +27,9 @@ class TranscriptionListSerializer(serializers.ModelSerializer):
 
 class TranscriptionSerializer(serializers.ModelSerializer):
     segments = SegmentSerializer(many=True, read_only=True)
-    text = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    text = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, max_length=MAX_TEXT_LENGTH
+    )
 
     class Meta:
         model = Transcription
@@ -32,6 +38,11 @@ class TranscriptionSerializer(serializers.ModelSerializer):
             "segments", "text",
         ]  # fmt: skip
         read_only_fields = ["status", "duration_ms"]
+
+    def validate_text(self, value):
+        if self.instance is not None:
+            raise serializers.ValidationError("Edit text through the segment endpoint.")
+        return value
 
     @transaction.atomic
     def create(self, validated_data):
@@ -42,5 +53,8 @@ class TranscriptionSerializer(serializers.ModelSerializer):
         return item
 
     def update(self, instance, validated_data):
-        validated_data.pop("text", None)  # text is edited per segment
-        return super().update(instance, validated_data)
+        # A concurrent finalization owns duration and status.
+        if "title" in validated_data:
+            instance.title = validated_data["title"]
+            instance.save(update_fields=["title", "updated_at"])
+        return instance

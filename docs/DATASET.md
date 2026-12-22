@@ -93,3 +93,11 @@ directory. The builder does not copy or convert audio.
   blank. IDs 1–256 encode unseen characters via UTF-8 bytes. Learned IDs
   begin at 257. Fallback preserves unseen text during encoding and decoding.
   It does not teach a model to recognize unseen speech.
+
+### Local release limits
+
+Each clip can contain at most nine minutes of mono 16 kHz PCM16 plus 1 MiB
+of container overhead. A release accepts up to 1,000,000 records, 64 KiB
+per JSONL line including its terminator, 1 GiB of labels and 512 GiB of total
+input files including labels. The builder refuses over-budget inputs without
+publishing a partial release. These limits apply to the local release builder.

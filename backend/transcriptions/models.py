@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.db import models
 
 
@@ -10,6 +11,8 @@ class Transcription(models.Model):
         INTERRUPTED = "interrupted"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Legacy records stay private until explicitly assigned by an administrator.
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT)
     title = models.CharField(max_length=200)
     status = models.CharField(
         max_length=12, choices=Status.choices, default=Status.COMPLETED
@@ -20,6 +23,7 @@ class Transcription(models.Model):
 
     class Meta:
         ordering = ["-created_at", "id"]
+        indexes = [models.Index(fields=["owner", "-created_at", "id"], name="history_owner_date")]
 
     def __str__(self):
         return self.title
@@ -45,3 +49,15 @@ class Segment(models.Model):
 
     def __str__(self):
         return self.text[:60]
+
+
+class RecordingSlot(models.Model):
+    slot = models.PositiveIntegerField(primary_key=True)
+    token = models.UUIDField()
+    expires = models.DateTimeField()
+
+
+class LoginBudget(models.Model):
+    key = models.CharField(max_length=64, primary_key=True)
+    attempts = models.PositiveIntegerField(default=0)
+    expires = models.DateTimeField(db_index=True)

@@ -8,18 +8,15 @@ URL = "/api/transcriptions"
 
 
 @pytest.fixture
-def api(settings):
-    settings.APP_PASSCODE = "secret"
+def api(django_user_model):
     client = APIClient()
-    client.credentials(HTTP_X_PASSCODE="secret")
+    client.owner = django_user_model.objects.create_user("owner")
+    client.force_authenticate(client.owner)
     return client
 
 
-def test_passcode_required(api):
-    assert APIClient().get(URL).status_code == 403
-    bad = APIClient()
-    bad.credentials(HTTP_X_PASSCODE="nope")
-    assert bad.get(URL).status_code == 403
+def test_legacy_passcode_cannot_access_history():
+    assert APIClient().get(URL, HTTP_X_PASSCODE="secret").status_code == 403
 
 
 def test_crud(api):
@@ -39,7 +36,7 @@ def test_crud(api):
 
 
 def test_validation_and_read_only(api):
-    item = Transcription.objects.create(title="A")
+    item = Transcription.objects.create(owner=api.owner, title="A")
     one = f"{URL}/{item.id}"
     assert api.patch(one, {"title": ""}, format="json").status_code == 400
     api.patch(one, {"status": "recording"}, format="json")
@@ -49,7 +46,7 @@ def test_validation_and_read_only(api):
 
 def test_search_and_pagination(api):
     for i in range(12):
-        item = Transcription.objects.create(title=f"T{i}")
+        item = Transcription.objects.create(owner=api.owner, title=f"T{i}")
         for seq in (1, 2):
             item.segments.create(seq=seq, text="नमस्ते world", original_text="x")
     page = api.get(URL).json()
@@ -60,7 +57,96 @@ def test_search_and_pagination(api):
 
 
 def test_segment_must_belong_to_transcription(api):
-    a, b = (Transcription.objects.create(title=t) for t in "ab")
+    a, b = (Transcription.objects.create(owner=api.owner, title=t) for t in "ab")
     seg = a.segments.create(seq=1, text="x", original_text="x")
     r = api.patch(f"{URL}/{b.id}/segments/{seg.id}", {"text": "y"}, format="json")
     assert r.status_code == 404
+
+
+def test_history_is_private_and_access_check_reads_no_rows(api, django_assert_num_queries):
+    assert APIClient().options(URL).status_code == 403
+    with django_assert_num_queries(0):
+        assert api.options(URL).status_code == 200
+    assert "no-store" in api.get(URL)["Cache-Control"]
+
+
+def test_rename_preserves_concurrent_finalization(api, django_assert_num_queries):
+    from transcriptions.serializers import TranscriptionSerializer
+
+    item = Transcription.objects.create(owner=api.owner, title="Old", status="recording")
+    serializer = TranscriptionSerializer(item, data={"title": "New"}, partial=True)
+    serializer.is_valid(raise_exception=True)
+    Transcription.objects.filter(pk=item.pk).update(status="completed", duration_ms=500)
+    serializer.save()
+    item.refresh_from_db()
+    assert (item.title, item.status, item.duration_ms) == ("New", "completed", 500)
+    item.segments.create(seq=1, text="x", original_text="x")
+    with django_assert_num_queries(3):
+        response = api.patch(f"{URL}/{item.pk}", {"title": "Title"}, format="json")
+    assert response.json()["segments"][0]["text"] == "x"
+
+
+def test_owner_isolation(api, django_user_model):
+    other = django_user_model.objects.create_user("other")
+    for owner in [other, None]:
+        hidden = Transcription.objects.create(owner=owner, title="hidden")
+        seg = hidden.segments.create(seq=1, text="hidden", original_text="hidden")
+        one = f"{URL}/{hidden.id}"
+        assert api.get(URL, {"search": "hidden"}).json()["count"] == 0
+        assert api.get(one).status_code == 404
+        for path in [one, f"{one}/segments/{seg.id}"]:
+            assert api.patch(path, {"title": "x", "text": "x"}, format="json").status_code == 404
+            assert api.delete(path).status_code == 404
+    row = api.post(URL, {"title": "mine", "owner": other.pk}, format="json").json()
+    assert Transcription.objects.get(pk=row["id"]).owner == api.owner
+
+
+def test_session_csrf_and_logout(django_user_model):
+    django_user_model.objects.create_user("test", password="password")
+    client = APIClient(enforce_csrf_checks=True)
+    url = "/api/session"
+    assert client.get(url).json()["username"] is None
+    credentials = {"username": "test", "password": "password"}
+    assert client.post(url, credentials).status_code == 403
+    token = client.cookies["csrftoken"].value
+    assert client.post(url, credentials, HTTP_X_CSRFTOKEN=token).json()["username"] == "test"
+    assert client.get(URL).status_code == 200
+    assert client.post(URL, {"title": "x"}).status_code == 403
+    assert client.delete(url).status_code == 403
+    rotated = client.cookies["csrftoken"].value
+    assert rotated != token
+    assert client.post(URL, {"title": "x"}, HTTP_X_CSRFTOKEN=rotated).status_code == 201
+    assert client.delete(url, HTTP_X_CSRFTOKEN=rotated).status_code == 200
+    assert client.get(URL).status_code == 403
+
+
+def test_text_bounds_and_patch_contract(api):
+    item = Transcription.objects.create(owner=api.owner, title="old")
+    segment = item.segments.create(seq=1, text="a", original_text="a")
+    one = f"{URL}/{item.pk}"
+    large = "a" * 100_001
+    assert api.post(URL, {"title": "x", "text": large}, format="json").status_code == 400
+    assert api.patch(one, {"text": "ignored"}, format="json").status_code == 400
+    url = f"{one}/segments/{segment.pk}"
+    assert api.patch(url, {"text": large}, format="json").status_code == 400
+
+
+async def test_chunked_api_size_limit(settings):
+    from asgiref.testing import ApplicationCommunicator
+
+    from config.asgi import application
+
+    settings.MAX_API_BODY_BYTES = 10
+    app = ApplicationCommunicator(
+        application,
+        {
+            "type": "http",
+            "path": URL,
+            "method": "POST",
+            "headers": [],
+        },
+    )
+    for more in [True, False]:
+        await app.send_input({"type": "http.request", "body": b"x" * 6, "more_body": more})
+    assert (await app.receive_output())["status"] == 413
+    await app.wait()

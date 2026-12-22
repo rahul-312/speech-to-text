@@ -5,6 +5,8 @@ from django.urls import include, path, re_path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework.permissions import AllowAny
 
+from transcriptions.accounts import session_view
+
 
 def health(_request):
     return JsonResponse({"status": "ok"})
@@ -21,6 +23,7 @@ def spa(_request):
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/health", health),
+    path("api/session", session_view),
     path("api/schema", SpectacularAPIView.as_view(permission_classes=[AllowAny]), name="schema"),
     path(
         "api/docs",

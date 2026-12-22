@@ -40,3 +40,10 @@ test('close after done is not an error, and a new recording resets', () => {
   expect(s.limited).toBe(true)
   expect(reducer(s, { type: 'connect' }).limited).toBe(false)
 })
+
+test('a clean server flush does not hide device loss', () => {
+  const state = run(ready, { type: 'error', message: 'Microphone disconnected.' },
+    { type: 'stopping' }, { type: 'done', id: null, status: 'completed' })
+  expect(state.interrupted).toBe(true)
+  expect(state.error).toContain('disconnected')
+})

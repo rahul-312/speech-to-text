@@ -8,7 +8,6 @@ from speech_engine.config import BYTES_PER_MS, SAMPLE_BYTES
 from .transcriber import AudioSink
 
 MAX_CHUNK_BYTES = 2_000 * BYTES_PER_MS
-QUEUE_SIZE = 200
 STOP = object()
 PAUSE = object()
 ABORT = object()
@@ -17,7 +16,10 @@ ABORT = object()
 class AudioSession:
     def __init__(self, emit):
         self.emit = emit
-        self.queue = asyncio.Queue(QUEUE_SIZE + 1)  # Reserve space for Stop or disconnect.
+        self.capacity = settings.AUDIO_QUEUE_SIZE
+        self.queue = asyncio.Queue(self.capacity + 1)  # Reserve room for Stop.
+        self.peak_depth = 0
+        self.max_send_ms = 0.0
         self.audio_ms = 0
         self.stopping = False
 
@@ -39,8 +41,9 @@ class AudioSession:
         await self._enqueue(data)
 
     async def _enqueue(self, item):
-        if self.queue.qsize() < QUEUE_SIZE:
+        if self.queue.qsize() < self.capacity:
             self.queue.put_nowait(item)
+            self.peak_depth = max(self.peak_depth, self.queue.qsize())
         else:
             await self.emit("error", message="Audio processing fell too far behind")
             await self.stop(abort=True)
@@ -75,12 +78,17 @@ class AudioSession:
             if paused:
                 continue
             item = item[:remaining]
-            await engine.send(item)
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            async with asyncio.timeout(settings.AUDIO_IO_TIMEOUT):
+                await engine.send(item)
+            self.max_send_ms = max(self.max_send_ms, (loop.time() - started) * 1000)
             remaining -= len(item)
             self.audio_ms = settings.MAX_RECORDING_MS - remaining // BYTES_PER_MS
             if not remaining or asyncio.get_running_loop().time() >= deadline:
                 await self.emit("limit")
                 break
         self.stopping = True
-        await engine.finish()
+        async with asyncio.timeout(settings.AUDIO_IO_TIMEOUT):
+            await engine.finish()
         return clean

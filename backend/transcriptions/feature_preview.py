@@ -8,7 +8,9 @@ from speech_engine.config import SAMPLE_BYTES
 class FeaturePreview:
     """One ephemeral feature stream per socket. Only send summaries back."""
 
-    def __init__(self, emit):
+    def __init__(self, emit, session=None):
+        self.session = session
+        self.last_sent = 0.0
         self.emit = emit
         self.stream = FeatureStream()
         self.samples = 0
@@ -33,9 +35,16 @@ class FeaturePreview:
 
     async def _update(self, pcm):
         await asyncio.to_thread(self._process, pcm)
+        depth = self.session.queue.qsize() if self.session else 0
+        now = perf_counter()
+        if pcm is not None and depth >= 10 and now - self.last_sent < 0.1:
+            return
+        self.last_sent = now
         await self.emit(
             "features",
             samples=self.samples,
+            queue_depth=depth,
+            backpressure=bool(self.session and depth >= self.session.capacity * 0.75),
             frames=self.frames,
             compute_ms=round(self.compute_ms, 3),
             bands=self.bands,

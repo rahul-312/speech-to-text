@@ -23,7 +23,7 @@ class Recognition:
         self.pending = ""
         self.item = None
 
-    async def run(self, title):
+    async def run(self, title, owner):
         status = Transcription.Status.INTERRUPTED
         try:
             title = title.strip()[:200] if isinstance(title, str) else ""
@@ -31,6 +31,7 @@ class Recognition:
                 async with asyncio.timeout(15):
                     engine = await stack.enter_async_context(transcriber.open_transcriber())
                 self.item = await Transcription.objects.acreate(
+                    owner=owner,
                     title=title or timezone.now().strftime("Recording %d %b %Y, %H:%M UTC"),
                     status=Transcription.Status.RECORDING,
                 )
@@ -48,6 +49,8 @@ class Recognition:
                 await self._finalize(status)
             except Exception:
                 log.exception("Could not finalize transcription")
+                status = Transcription.Status.INTERRUPTED
+                await self.emit("error", message="Could not save the transcription.")
 
         if self.item:
             await self.emit("done", id=str(self.item.id), status=status)
@@ -96,9 +99,9 @@ class Recognition:
 
     async def _save_final(self, text):
         text = text.strip()
-        self.pending = ""
         if not text:
             return
+        self.pending = ""
         self.seq += 1
         end = self.session.audio_ms
         segment = await Segment.objects.acreate(

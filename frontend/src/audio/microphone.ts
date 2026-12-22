@@ -11,6 +11,7 @@ export function micError(error: unknown): string {
 interface CaptureEvents {
   audio: (pcm: ArrayBuffer, elapsed: number, level: number) => void
   finish: () => void
+  failed: (message: string) => void
 }
 
 export async function capture(ctx: AudioContext, events: CaptureEvents) {
@@ -47,9 +48,15 @@ export async function capture(ctx: AudioContext, events: CaptureEvents) {
       samples += pcm.byteLength / SAMPLE_BYTES
       events.audio(pcm, samplesToMs(samples), level)
     }
+    const lost = () => events.failed('Microphone disconnected.')
+    const failed = () => events.failed('Audio processing stopped unexpectedly.')
+    for (const track of stream.getAudioTracks()) track.addEventListener('ended', lost)
+    node.addEventListener('processorerror', failed)
     return {
       stop: () => node.port.postMessage('flush'),
       dispose(keep: boolean) {
+        node.removeEventListener('processorerror', failed)
+        for (const track of stream.getAudioTracks()) track.removeEventListener('ended', lost)
         node.port.onmessage = null
         node.disconnect()
         stopTracks()
