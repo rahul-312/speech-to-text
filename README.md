@@ -1,6 +1,10 @@
 # Speech to Text
 
-A work in progress toward real-time Hindi, English and Hinglish transcription.
+A work in progress toward real-time multilingual transcription.
+Dataset preparation and history read-aloud support Hindi, English, Kannada,
+Telugu, Tamil, Malayalam, Bengali, Gujarati, Punjabi (Gurmukhi) and Odia.
+Read-aloud switches voices by script and depends on device voices.
+
 **The app can record, play back and analyze audio. It does not recognize words yet.**
 The Gemini integration has been removed. The current preview uses our own
 NumPy feature extractor and requires no transcription API key or model weights.
@@ -262,7 +266,7 @@ including pauses, and 20 seconds without audio unless paused.
 Run each block from the repository root. Activate the Python environment first.
 
 ```sh
-python -m unittest speech_engine.test_audio
+python -m unittest discover -s speech_engine -t .
 cd backend
 python -m pytest -q
 python manage.py check
@@ -293,10 +297,10 @@ The Docker build, PostgreSQL and hosted deployment still need verification.
 
 ## Next steps
 
-The audio replay milestone is complete. The next milestone is a versioned
-dataset manifest, speaker-separated splits, bilingual text conventions and a
-tokenizer trained only on training transcripts. Model training, streaming
-decoding and automatic transcript saving are still ahead.
+The [dataset guide](docs/DATASET.md) covers recording multilingual clips,
+checking speaker splits and building a versioned manifest and tokenizer.
+The first real recordings still need a listening audit. Model training,
+streaming decoding and automatic transcript saving are still ahead.
 
 See the [streaming ASR plan](docs/STREAMING_ASR_PLAN.md) and
 [free cloud setup](docs/FREE_CLOUD_SETUP.md). Keep private audio under
