@@ -1,5 +1,59 @@
 # Prepare multilingual recordings
 
+## Stage an English listening sample
+
+For a small pipeline check, use [Mini LibriSpeech, OpenSLR 31](https://www.openslr.org/31/)
+from the [LibriSpeech corpus](https://www.openslr.org/12/) by V. Panayotov,
+G. Chen, D. Povey and S. Khudanpur, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Install the optional
+FLAC reader in a data preparation environment with the speech engine requirements.
+
+```sh
+python -m pip install soundfile==0.13.1
+python -m scripts.stage_librispeech asr_artifacts/english-pilot
+```
+
+The command streams the 333 MB train-clean-5 archive, checks the published
+checksum and converts the first four FLACs from each of the first five
+speakers to PCM16 WAV. It keeps the original text in `review.jsonl` and
+proposes three training speakers and one each for validation and test.
+These are local pilot splits. Keep these speakers out of conflicting splits
+if you later import more LibriSpeech audio. This small sample of English
+audiobooks cannot measure multilingual or conversational accuracy.
+
+Listen to each WAV alongside its text, check attribution and permitted uses,
+and record any exclusions. The importer leaves `consent` null because the
+corpus license alone does not document individual speaker consent. The
+release builder rejects these rows until consent is confirmed. Keep only
+reviewed, authorized rows in a separate `labels.jsonl` beside `review.jsonl`.
+Keep the source credits and license with any copies.
+
+## Stage Hindi development audio
+
+Use the Hindi development split from [Google FLEURS](https://huggingface.co/datasets/google/fleurs)
+by Conneau et al., licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+With the same optional soundfile package installed, run from the project root
+in PowerShell.
+
+```powershell
+New-Item -ItemType Directory asr_artifacts/fleurs-hi
+$source = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/hi_in"
+curl.exe -fsSL "$source/dev.tsv" -o asr_artifacts/fleurs-hi/dev.tsv
+curl.exe -fsSL "$source/audio/dev.tar.gz" -o asr_artifacts/fleurs-hi/dev.tar.gz
+python -m scripts.stage_hindi asr_artifacts/fleurs-hi
+```
+
+The converter checks both SHA-256 fingerprints before reading the archive.
+It pairs original transcripts with WAVs, checks sample counts and converts
+floating-point audio to PCM16. Review `pilot/review.jsonl` alongside
+`pilot/audio`. Listen for distortion on rows marked `full_scale` and verify
+script and language tags on rows marked `check_scripts`. Review unflagged
+clips too. Keep these development examples out of training. Prompt IDs
+identify sentences, not speakers. Speaker IDs and consent remain unknown
+and block promotion to a reviewed release. Preserve the credits and license.
+
+## Collect local recordings
+
 Record one short sentence per mono 16 kHz PCM16 WAV. Use the prompts below
 as a starting point. Ask speakers to speak naturally and label what they
 actually said, including repetitions. Listen back for clipping, cut-off
