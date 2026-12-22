@@ -1,0 +1,12 @@
+{
+  "hi": {"name": "Hindi", "start": "0900", "end": "097F"},
+  "en": {"name": "English", "start": "0041", "end": "007A"},
+  "kn": {"name": "Kannada", "start": "0C80", "end": "0CFF"},
+  "te": {"name": "Telugu", "start": "0C00", "end": "0C7F"},
+  "ta": {"name": "Tamil", "start": "0B80", "end": "0BFF"},
+  "ml": {"name": "Malayalam", "start": "0D00", "end": "0D7F"},
+  "bn": {"name": "Bengali", "start": "0980", "end": "09FF"},
+  "gu": {"name": "Gujarati", "start": "0A80", "end": "0AFF"},
+  "pa": {"name": "Punjabi", "start": "0A00", "end": "0A7F"},
+  "or": {"name": "Odia", "start": "0B00", "end": "0B7F"}
+}

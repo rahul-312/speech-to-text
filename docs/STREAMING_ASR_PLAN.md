@@ -20,7 +20,7 @@ Keep the engine in a standalone speech_engine package with separate audio, data,
 | Milestone | Deliverable | Evidence required before scaling |
 |---|---|---|
 | 1. Audio replay | Independent speech_engine package, WAV replay command and timing logs | Streaming features match an offline causal reference for arbitrary input splits, silence and short tails. No dropped samples. |
-| 2. Data | Versioned manifest, text conventions, speaker splits and tokenizer | Audit the first 30 short sentences across Hindi, Indian English and Hinglish. Check audio against labels, duplicate files and speaker leakage. |
+| 2. Data | Versioned manifest, text conventions, speaker splits and tokenizer | Audit short sentences across [supported languages and mixed scripts](DATASET.md). Check audio against labels, duplicate files and speaker leakage. |
 | 3. Learning | Small configuration of the streaming encoder, CTC loss, greedy decoder, checkpoint and resume | Memorize a tiny training batch with near-zero character error. Verify that changing future audio cannot change earlier encoder outputs. This tests wiring only. |
 | 4. Generalization | Train on progressively larger licensed speech sets | Report errors on unseen speakers separately for each language group. Compare cached inference with chunk-masked training evaluation. Investigate discrepancies before increasing model size. |
 | 5. Streaming comparison | Joint CTC and RNN-T training, endpoint detection and transcript stability tests | Replay identical audio through both decoders. Compare word errors, revisions, latency, memory and time spent training. |
@@ -30,13 +30,13 @@ Keep the engine in a standalone speech_engine package with separate audio, data,
 
 ## Data decisions
 
-Record consent and permitted uses for each source. Store path, duration, speaker ID, source, split, language mix, verbatim text and normalized text. Preserve the original transcript. Agree on names, loanwords, numbers and acronyms before labeling. Write Hindi in Devanagari and English in Latin. Include switches within sentences and test technical terms such as Django and PostgreSQL. Keep validation and final test speakers separate from training and from each other. Freeze the test set before tuning.
+Record consent and permitted uses for each source. Store path, duration, speaker ID, source, split, language mix, verbatim text and normalized text. Preserve the original transcript. Agree on names, loanwords, numbers and acronyms before labeling. Use the native scripts in the dataset guide, including Kannada and Telugu, and Latin for English. Include switches within sentences and test technical terms such as Django and PostgreSQL. Keep validation and final test speakers separate from training and from each other. Freeze the test set before tuning.
 
 Plan for 4,000 unique hours of usable speech across the corpus. Count each clip once even if it is both noisy and bilingual. Evaluate LibriSpeech, Common Voice and AI4Bharat collections for coverage and permitted use. Fill gaps with consented recordings of spontaneous conversations. Audit label quality and speaker diversity before expanding each source. Track rejected audio separately.
 
 ## Training and evaluation
 
-- Convert accepted recordings to mono 16 kHz PCM, validate duration against the transcript and group clips into shards. Derive normalization statistics from the training split only. Confirm the bilingual tokenizer can encode and reconstruct every supported script.
+- Convert accepted recordings to mono 16 kHz PCM, validate duration against the transcript and group clips into shards. Derive normalization statistics from the training split only. Confirm the multilingual tokenizer can encode and reconstruct every supported script.
 - Sample batches by audio length, balance language groups, and apply noise, reverberation and spectrogram masking during training. Keep evaluation audio unchanged.
 - Record seeds, training configuration, loss curves, throughput and peak memory. Save model, optimizer, scheduler, random state and sampling position. Verify resumed training on a controlled batch.
 - Choose checkpoints on validation results. Compare with and without vocabulary boosting for names and technical terms. Evaluate punctuation, numbers and word timestamps separately from verbatim recognition. Use the frozen test set for release evaluation.
