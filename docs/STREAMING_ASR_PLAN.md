@@ -28,6 +28,16 @@ Keep the engine in a standalone speech_engine package with separate audio, data,
 | 7. Deployment | Package the selected weights, tokenizer, normalization statistics and decoder settings as one versioned release | Compare PyTorch and ONNX outputs, including cached state. Accept quantization only after measuring accuracy, memory and latency. Test a clean install without API credentials or internet access. |
 | 8. Operations | Load test the inference worker, monitor failures and retain a known-good release | Simulate overload and worker failure, restore a checkpoint and roll back a model release. Repeat the fixed evaluation suite for every candidate. |
 
+## Progress on December 23, 2026
+
+| Milestone | Evidence so far | Remaining work |
+| --- | --- | --- |
+| 1. Audio replay | Microphone and WAV paths share the feature extractor. The [latest benchmark](../README.md#latest-extractor-benchmark) covers up to nine minutes. | Measure end-to-end text latency once recognition is connected. |
+| 2. Data | [275 clips](../README.md#separate-recordings-staged-for-review) await review, including 16 IndicVoices Hindi clips from 11 speakers. | Review labels and permissions. Expand Hindi to 30 minutes across at least 20 speakers. |
+| 3. Learning | The 300-step CTC checkpoint reproduced all four trimmed Hindi training clips. Causality and resume tests passed. | Add minibatches to exceed the two-minute training limit. |
+| 4. Generalization | Cached and full inference agreed on all six clips. Both missed both unseen transcripts, with 89.29% CER and 100% WER. | Train across speakers and repeat held-out evaluation. Keep the test split reserved. |
+| 5–8. Decoder comparison through operations | The app provides audio preview and manual history. The research decoder runs separately. | Compare decoders, integrate recognition, package weights and test worker capacity and recovery. |
+
 ## Data decisions
 
 Record consent and permitted uses for each source. Store path, duration, speaker ID, source, split, language mix, verbatim text and normalized text. Preserve the original transcript. Agree on names, loanwords, numbers and acronyms before labeling. Use the native scripts in the dataset guide, including Kannada and Telugu, and Latin for English. Include switches within sentences and test technical terms such as Django and PostgreSQL. Keep validation and final test speakers separate from training and from each other. Freeze the test set before tuning.

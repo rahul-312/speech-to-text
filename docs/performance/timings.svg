@@ -6,33 +6,33 @@
 <text x="113" y="38" font-weight="bold">Median total · ms</text>
 <text x="504" y="38" font-weight="bold">Per 100 ms message · µs</text>
 <text x="24" y="85">1 s</text>
-<rect x="113" y="73" width="0.59" height="14" fill="#116c59"/>
-<text x="121.59" y="85">1.20</text>
-<rect x="504" y="62" width="90.86" height="14" fill="#285da8"/>
-<text x="602.86" y="74">116.00</text>
-<rect x="504" y="84" width="105.47" height="14" fill="#a64a13"/>
-<text x="617.47" y="96">134.65</text>
+<rect x="113" y="73" width="0.53" height="14" fill="#116c59"/>
+<text x="121.53" y="85">3.51</text>
+<rect x="504" y="62" width="138.40" height="14" fill="#285da8"/>
+<text x="650.40" y="74">313.75</text>
+<rect x="504" y="84" width="249.30" height="14" fill="#a64a13"/>
+<text x="761.30" y="96">565.16</text>
 <text x="24" y="146">10 s</text>
-<rect x="113" y="134" width="6.80" height="14" fill="#116c59"/>
-<text x="127.80" y="146">13.91</text>
-<rect x="504" y="123" width="92.43" height="14" fill="#285da8"/>
-<text x="604.43" y="135">118.00</text>
+<rect x="113" y="134" width="5.33" height="14" fill="#116c59"/>
+<text x="126.33" y="146">35.04</text>
+<rect x="504" y="123" width="132.47" height="14" fill="#285da8"/>
+<text x="644.47" y="135">300.30</text>
 <rect x="504" y="145" width="276.00" height="14" fill="#a64a13"/>
-<text x="788.00" y="157">352.35</text>
+<text x="788.00" y="157">625.69</text>
 <text x="24" y="207">60 s</text>
-<rect x="113" y="195" width="44.89" height="14" fill="#116c59"/>
-<text x="165.89" y="207">91.78</text>
-<rect x="504" y="184" width="105.51" height="14" fill="#285da8"/>
-<text x="617.51" y="196">134.70</text>
-<rect x="504" y="206" width="226.89" height="14" fill="#a64a13"/>
-<text x="738.89" y="218">289.65</text>
+<rect x="113" y="195" width="30.36" height="14" fill="#116c59"/>
+<text x="151.36" y="207">199.44</text>
+<rect x="504" y="184" width="129.82" height="14" fill="#285da8"/>
+<text x="641.82" y="196">294.30</text>
+<rect x="504" y="206" width="248.10" height="14" fill="#a64a13"/>
+<text x="760.10" y="218">562.45</text>
 <text x="24" y="268">540 s</text>
 <rect x="113" y="256" width="276.00" height="14" fill="#116c59"/>
-<text x="397.00" y="268">564.28</text>
-<rect x="504" y="245" width="74.81" height="14" fill="#285da8"/>
-<text x="586.81" y="257">95.50</text>
-<rect x="504" y="267" width="194.81" height="14" fill="#a64a13"/>
-<text x="706.81" y="279">248.70</text>
+<text x="397.00" y="268">1813.21</text>
+<rect x="504" y="245" width="131.32" height="14" fill="#285da8"/>
+<text x="643.32" y="257">297.70</text>
+<rect x="504" y="267" width="264.05" height="14" fill="#a64a13"/>
+<text x="776.05" y="279">598.60</text>
 <text x="24" y="316">Five runs per duration · lower is faster</text>
 <text x="504" y="316" fill="#285da8">■ Median (p50)</text>
 <text x="666" y="316" fill="#a64a13">■ 95th percentile (p95)</text>

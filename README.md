@@ -44,7 +44,7 @@ previews. Existing transcripts remain available.
 | Browser audio | MediaDevices, Web Audio, AudioWorklet, HTML audio player | Microphone capture, conversion, WAV decoding and temporary playback |
 | Server | Python 3.13, Django 6.1, Django REST Framework, Channels | Owner-scoped history and Django session authentication |
 | Feature extraction | NumPy 2.2.6, Python `wave` and `time.perf_counter` | Log-Mel features, offline WAV replay and timings |
-| Optional research tools | PyTorch 2.16.0+cpu and soundfile 0.13.1 | Local training, cached inference and dataset conversion outside the web app |
+| Optional research tools | PyTorch 2.16.0+cpu, soundfile 0.13.1 and Hugging Face Datasets | Local training, cached inference, dataset streaming and conversion outside the web app |
 | Storage | PostgreSQL via psycopg, optional SQLite for tests | Transcript metadata and text segments |
 | Serving | Daphne during development, Uvicorn and WhiteNoise in Docker | ASGI requests, WebSockets and built frontend assets |
 | Verification | unittest, pytest, Vitest, Ruff, Oxlint | Audio correctness, API and socket behavior, frontend logic and linting |
@@ -90,19 +90,30 @@ and 6 word edits over 6 words. This checks learning and replay on a tiny
 batch. Two short clips cannot establish general Hindi accuracy. The official
 test split remains unused.
 
+The [cache check](docs/TINY_CTC.md#verify-cached-inference) compared the
+second checkpoint against full-clip inference with the same attention mask.
+
+| Hindi split | Speakers | Exact transcripts | Character edits | Word edits | Matching token sequences across inference modes | Maximum absolute logit difference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Training | 1 | 4/4 | 0/35 | 0/9 | 4/4 | 3.815 × 10⁻⁶ |
+| Validation | 2 | 0/2 | 25/28 | 6/6 | 2/2 | 2.861 × 10⁻⁶ |
+
 ### Separate recordings staged for review
 
-| Source | Clips | Duration | 80-bin log-Mel frames | Proposed use |
-| --- | ---: | ---: | ---: | --- |
-| [Mini LibriSpeech](https://www.openslr.org/31/) English | 20 | 4 min 19 s | 25,874 | 12 train, 4 validation, 4 test across 5 distinct speakers |
-| [Google FLEURS](https://huggingface.co/datasets/google/fleurs) Hindi | 239 | 42 min 45 s | 256,273 | Development split reserved for validation |
-| **Total** | **259** | **47 min 4 s** | **282,147** | **0 clips used for training** |
+| Source | Clips | Speakers | Duration | 80-bin log-Mel frames | Proposed split |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [Mini LibriSpeech](https://www.openslr.org/31/) English | 20 | 5 | 4 min 18.995 s | 25,874 | 12 train, 4 validation, 4 test |
+| [Google FLEURS](https://huggingface.co/datasets/google/fleurs) Hindi | 239 | Unknown | 42 min 45.120 s | 256,273 | Validation |
+| [AI4Bharat IndicVoices](docs/DATASET.md#indicvoices-hindi-listening-pilot) Hindi | 16 | 11 | 59.932 s | 5,977 | Training candidates |
+| **Total** | **275** | **Unknown** | **48 min 4.047 s** | **288,124** | **28 train, 243 validation, 4 test** |
 
-All 259 local WAVs passed PCM hash, sample-count and finite-feature checks.
-Six Hindi labels need script review and three recordings reached full scale.
+None of these clips contributed to the model. All 275 WAVs passed PCM hash,
+duration and finite-feature checks. No PCM hashes repeated across these
+clips and the six trimmed Common Voice recordings. In FLEURS, six labels
+need script review and three recordings reached full scale.
 These flags guide listening checks. Every audio and transcript pair still
-needs review. Individual consent remains unconfirmed and the Hindi metadata
-lacks speaker IDs. The [dataset guide](docs/DATASET.md) covers source credits,
+needs review. Individual consent remains unconfirmed and FLEURS lacks
+speaker IDs. The [dataset guide](docs/DATASET.md) covers source credits,
 licenses, conversion and the requirements for a training release.
 Generate [offline listening pages](docs/DATASET.md#listen-offline) to check
 the flagged clips first. Use the [checkpoint evaluator](docs/TINY_CTC.md#score-a-checkpoint)
@@ -197,16 +208,16 @@ from live capture, so compare benchmark runs with each other.
 
 ### Latest extractor benchmark
 
-2026-12-21 14:33:04 UTC · engine revision `39513d6` · Intel Core i5-1155G7 · Windows 11 AMD64 · Python 3.13.1 · NumPy 2.2.6
+2026-12-23 16:02:28 UTC · engine revision `98cd418-modified` · Intel Core i5-1155G7 · Windows 11 AMD64 · Python 3.13.1 · NumPy 2.2.6
 
 ![Median extraction time and message timing by audio duration](docs/performance/timings.svg)
 
 | Audio (s) | Messages | Frames | Median total (ms) | p50 (µs) | p95 (µs) | RTF | Speed |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 10 | 99 | 1.2012 | 116.0 | 134.65 | 0.0012012 | 832.5× |
-| 10 | 100 | 999 | 13.9102 | 118.0 | 352.35 | 0.00139102 | 718.9× |
-| 60 | 600 | 5999 | 91.7757 | 134.7 | 289.65 | 0.00152959 | 653.8× |
-| 540 | 5400 | 53999 | 564.2764 | 95.5 | 248.7 | 0.00104496 | 957.0× |
+| 1 | 10 | 99 | 3.5073 | 313.75 | 565.16 | 0.0035073 | 285.1× |
+| 10 | 100 | 999 | 35.0416 | 300.3 | 625.69 | 0.00350416 | 285.4× |
+| 60 | 600 | 5999 | 199.4367 | 294.3 | 562.45 | 0.00332395 | 300.8× |
+| 540 | 5400 | 53999 | 1813.2089 | 297.7 | 598.6 | 0.00335779 | 297.8× |
 
 ### One-minute reference over time
 
@@ -214,6 +225,7 @@ Compare runs on the same machine under similar load. Lower times are better.
 
 | UTC | Revision | Machine | Median total (ms) | p95 (µs) | Speed |
 | --- | --- | --- | ---: | ---: | ---: |
+| 2026-12-23 16:02:28 | `98cd418-modified` | Intel Core i5-1155G7 | 199.4367 | 562.45 | 300.8× |
 | 2026-12-21 14:33:04 | `39513d6` | Intel Core i5-1155G7 | 91.7757 | 289.65 | 653.8× |
 | 2026-12-21 14:10:00 | `39513d6` | Intel Core i5-1155G7 | 41.3319 | 95.42 | 1451.7× |
 
@@ -386,7 +398,7 @@ require those libraries.
 
 | Check | Result |
 | --- | --- |
-| Speech engine | 33 passed, including resampling, causal output, cache equivalence, checkpoint resume, held-out data isolation, listening pages and error metrics |
+| Speech engine | 36 passed, including resampling, causal output, cache verification, checkpoint resume, held-out data isolation, IndicVoices streaming limits, listening pages and error metrics |
 | Backend with SQLite | 65 passed, 3 PostgreSQL-specific tests skipped |
 | Frontend | 42 passed |
 | Ruff, Oxlint, TypeScript and Vite production build | Passed |
@@ -477,7 +489,9 @@ and playback, unplug the mic and confirm the session releases the device.
 
 The [dataset guide](docs/DATASET.md) covers recording multilingual clips,
 checking speaker splits and building a versioned manifest and tokenizer.
-Expand the Hindi training set across speakers and collect reviewed English
+Expand the IndicVoices pilot toward 30 minutes across at least 20 Hindi
+speakers. Review labels and permissions and add minibatch training to
+move beyond the current 120-second limit. Collect reviewed English
 and code-switched speech. Measure
 character and word error rates on unseen speakers before connecting the
 decoder to Django Channels and enabling automatic transcript saving.
