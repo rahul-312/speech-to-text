@@ -8,6 +8,7 @@ from pathlib import Path
 if importlib.util.find_spec("torch"):
     import torch
 
+    from .evaluation import evaluate
     from .model import TinyCTC, greedy_ids
     from .streaming import EncoderStream, GreedyStream
     from .training import prepare, reviewed, tones, train
@@ -89,6 +90,15 @@ class TrainingTests(unittest.TestCase):
             tokenizer, mean, *_ = prepare(examples)
             self.assertEqual(tokenizer.characters, "a")
             torch.testing.assert_close(mean, examples[0][0].mean(0))
+            checkpoint = Path(tmp) / "pilot.pt"
+            train(examples, checkpoint, 1)
+            result = evaluate(checkpoint, labels)
+            self.assertEqual(result["split"], "validation")
+            self.assertEqual(result["metrics"]["en"]["clips"], 1)
+            rows[0]["text"] = "z"
+            labels.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Checkpoint"):
+                evaluate(checkpoint, labels)
             rows[0]["consent"] = None
             labels.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "consent"):

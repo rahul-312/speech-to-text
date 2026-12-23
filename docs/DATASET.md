@@ -1,5 +1,48 @@
 # Prepare multilingual recordings
 
+## Common Voice Hindi 28 pilot
+
+Use the [Mozilla Common Voice Scripted Speech Hindi 28 archive](https://mozilladatacollective.com/datasets/cmxnvf0jj00a107o0f9rcrwis).
+The importer records permission on the basis of the [Common Voice contributor
+terms](https://commonvoice.mozilla.org/en/terms) and the dataset's stated CC0
+ASR use. This is source-level documentation, without separate individual
+consent forms. Respect the access terms and do not identify speakers.
+
+Install the optional audio and [CPU training dependencies](TINY_CTC.md).
+Use the actual download path in place of ARCHIVE and a new output folder.
+
+```sh
+python -m scripts.common_voice_pilot ARCHIVE asr_artifacts/cv-hi-trim
+python -m speech_engine.training asr_artifacts/cv-hi-trim/tiny.pt --labels asr_artifacts/cv-hi-trim/labels.jsonl --steps 300
+python -m speech_engine.evaluation asr_artifacts/cv-hi-trim/tiny.pt --labels asr_artifacts/cv-hi-trim/labels.jsonl --split train
+python -m speech_engine.evaluation asr_artifacts/cv-hi-trim/tiny.pt --labels asr_artifacts/cv-hi-trim/labels.jsonl
+```
+
+The importer pins the local archive SHA-256 for reproducibility. It selects
+six fixed recordings checked by ear against their labels and verifies their
+entries in validated.tsv and the official train or dev split. It hashes
+anonymous speaker IDs, checks for duplicate PCM and speaker overlap and
+builds a versioned manifest and tokenizer. Only the selected MP3s are
+decoded. A low-pass filter precedes 32 to 16 kHz downsampling. Conversion
+removes only leading digital zeros after PCM16 quantization.
+
+The recorded run used 100 steps followed by 200 more with `--resume`.
+Keep the test split untouched. See [the pilot results](../README.md#first-human-speech-experiment).
+
+## Listen offline
+
+After staging either dataset below, run its command from the repository root.
+
+```sh
+python -m scripts.listening_review asr_artifacts/english-pilot/review.jsonl
+python -m scripts.listening_review asr_artifacts/fleurs-hi/pilot/review.jsonl
+```
+
+Open the resulting `listen.html` beside each review file. The generator
+checks WAV hashes, shows flagged rows first and refuses to overwrite a page.
+Use the line numbers to record corrections separately. The page makes no
+changes to the labels or permissions.
+
 ## Stage an English listening sample
 
 For a small pipeline check, use [Mini LibriSpeech, OpenSLR 31](https://www.openslr.org/31/)
