@@ -1,5 +1,49 @@
 # Prepare multilingual recordings
 
+## IndicVoices Hindi listening pilot
+
+Review the access conditions on [AI4Bharat IndicVoices](https://huggingface.co/datasets/ai4bharat/IndicVoices).
+After the account has access, use a read token with gated repository access
+in `HF_TOKEN` in the environment or the ignored project `.env`. Keep tokens
+out of notebooks, command arguments and logs. Install the optional packages
+in a training environment with enough free disk space.
+
+```sh
+python -m pip install -r speech_engine/requirements.txt datasets soundfile python-dotenv
+python -m scripts.stage_indicvoices asr_artifacts/indicvoices-hi
+```
+
+The script streams the pinned Hindi train split and examines up to 200 rows.
+It saves up to 60 seconds of mono 16 kHz audio, with at most three clips
+per speaker. Adjust with `--scan`, `--seconds` and `--per-speaker`. These
+limits cover selected audio and rows. Parquet reads can transfer additional
+data. Use a new output folder for each run.
+
+Review `listen.html` alongside `review.jsonl`. Check verbatim labels,
+script flags, audio quality and speaker coverage. The script hashes speaker
+IDs, skips duplicate PCM and leaves consent unconfirmed. Resolve permissions
+and review before preparing training labels. Keep the validation split
+separate. Credit AI4Bharat IndicVoices under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+and record the conversion to PCM16.
+
+### First streaming run
+
+The December 23 pilot used the default limits and the revision pinned in
+[`stage_indicvoices.py`](../scripts/stage_indicvoices.py).
+
+| Check | Result |
+| --- | --- |
+| Hindi training rows scanned | 200 |
+| Saved for listening | 16 clips from 11 speaker IDs, 59.932 seconds |
+| Feature extraction | 5,977 frames with 80 finite values each |
+| Review files | 1,934,306 bytes including WAVs, manifest and listening page |
+| Automated checks | 16 matching PCM hashes and page links, no duplicate PCM or script or full-scale flags |
+| Training use | 0 clips pending listening and permission review |
+
+Open `asr_artifacts/indicvoices-hi/listen.html` locally. The next pilot
+targets 30 minutes across at least 20 speakers. Count the final retained
+clips after review and check speaker overlap before training.
+
 ## Common Voice Hindi 28 pilot
 
 Use the [Mozilla Common Voice Scripted Speech Hindi 28 archive](https://mozilladatacollective.com/datasets/cmxnvf0jj00a107o0f9rcrwis).

@@ -55,6 +55,27 @@ NFC and whitespace normalization. WER counts whitespace-separated words.
 Case and punctuation matter. Invalid UTF-8 predictions become replacement
 characters. Error rates are fractions and can exceed one due to insertions.
 
+## Verify cached inference
+
+Run the comparison on the [Hindi pilot](DATASET.md#common-voice-hindi-28-pilot)
+before expanding the training set.
+
+```sh
+python -m speech_engine.evaluation asr_artifacts/cv-hi-trim/tiny.pt --labels asr_artifacts/cv-hi-trim/labels.jsonl --verify-cache
+python -m speech_engine.evaluation asr_artifacts/cv-hi-trim/tiny.pt --labels asr_artifacts/cv-hi-trim/labels.jsonl --verify-cache --split train
+```
+
+Each clip uses the same normalized features for cached streaming and a
+full forward pass with the training attention mask. The check includes
+the final flush. It fails on different output shapes, nonfinite logits,
+logits outside absolute and relative tolerances of 1e-5, or any difference
+in greedy CTC token IDs. The default evaluation skips the full pass.
+
+At 300 steps, both paths returned identical token IDs for all four training
+clips and both validation clips. Maximum absolute logit differences were
+3.82e-6 or less on training and 2.87e-6 or less on validation. Both paths
+missed both unseen transcripts (89.29% CER, 100% WER).
+
 ## Replay through the cached encoder
 
 Load the weights into a `TinyCTC` in evaluation mode. Create a separate

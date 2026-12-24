@@ -8,7 +8,7 @@ from pathlib import Path
 if importlib.util.find_spec("torch"):
     import torch
 
-    from .evaluation import evaluate
+    from .evaluation import check_parity, evaluate
     from .model import TinyCTC, greedy_ids
     from .streaming import EncoderStream, GreedyStream
     from .training import prepare, reviewed, tones, train
@@ -63,6 +63,15 @@ class TrainingTests(unittest.TestCase):
                 torch.cat(outputs), model(x[None])[0], atol=1e-5, rtol=1e-5
             )
 
+    def test_cache_verification_detects_drift_and_decoder_errors(self):
+        logits = torch.eye(3)
+        with self.assertRaisesRegex(ValueError, "shapes"):
+            check_parity(logits[:-1], logits, [1, 2])
+        with self.assertRaisesRegex(ValueError, "logits"):
+            check_parity(logits + 0.1, logits, [1, 2])
+        with self.assertRaisesRegex(ValueError, "token"):
+            check_parity(logits, logits, [1])
+
     def test_held_out_audio_and_text_excluded(self):
         with tempfile.TemporaryDirectory() as tmp:
             labels = Path(tmp) / "labels.jsonl"
@@ -93,6 +102,10 @@ class TrainingTests(unittest.TestCase):
             checkpoint = Path(tmp) / "pilot.pt"
             train(examples, checkpoint, 1)
             result = evaluate(checkpoint, labels)
+            self.assertNotIn("cache_parity", result)
+            verified = evaluate(checkpoint, labels, verify_cache=True)
+            self.assertEqual(verified.pop("cache_parity")["clips"], 1)
+            self.assertEqual(result, verified)
             self.assertEqual(result["split"], "validation")
             self.assertEqual(result["metrics"]["en"]["clips"], 1)
             rows[0]["text"] = "z"

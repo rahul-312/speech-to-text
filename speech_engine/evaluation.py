@@ -51,7 +51,23 @@ def score(pairs):
     }
 
 
-def evaluate(checkpoint, labels=None, split="validation"):
+def check_parity(cached, reference, ids):
+    import torch
+
+    from .model import greedy_ids
+
+    if cached.shape != reference.shape:
+        raise ValueError("Cached and full encoder output shapes differ")
+    if not torch.isfinite(reference).all() or not torch.allclose(
+        cached, reference, atol=1e-5, rtol=1e-5
+    ):
+        raise ValueError("Cached and full encoder logits disagree")
+    if ids != greedy_ids(reference):
+        raise ValueError("Streaming and full CTC token sequences disagree")
+    return (cached - reference).abs().max().item()
+
+
+def evaluate(checkpoint, labels=None, split="validation", *, verify_cache=False):
     import torch
 
     from .model import TinyCTC
@@ -75,6 +91,7 @@ def evaluate(checkpoint, labels=None, split="validation"):
     model = TinyCTC(tokenizer.size)
     model.load_state_dict(state["model"])
     model.eval()
+    parity = {"clips": 0, "max_abs_logit_error": 0.0}
 
     def predictions():
         if labels:
@@ -89,16 +106,31 @@ def evaluate(checkpoint, labels=None, split="validation"):
             encoder, decoder = EncoderStream(model), GreedyStream()
             frames = (x - state["mean"]) / state["std"]
             ids = []
-            for block in frames.split(10):
-                ids.extend(decoder.push(encoder.push(block)))
-            ids.extend(decoder.push(encoder.push(frames[:0], final=True)))
+            outputs = []
+            for block in (*frames.split(10), frames[:0]):
+                logits = encoder.push(block, final=len(block) == 0)
+                ids.extend(decoder.push(logits))
+                if verify_cache:
+                    outputs.append(logits)
+            if verify_cache:
+                with torch.inference_mode():
+                    error = check_parity(
+                        torch.cat(outputs), model(frames[None])[0], ids
+                    )
+                parity["clips"] += 1
+                parity["max_abs_logit_error"] = max(
+                    parity["max_abs_logit_error"], error
+                )
             yield language, text, tokenizer.decode(ids, errors="replace")
 
-    return {
+    result = {
         "split": split if labels else "synthetic-train",
         "steps": state["step"],
         "metrics": score(predictions()),
     }
+    if verify_cache:
+        result["cache_parity"] = parity
+    return result
 
 
 if __name__ == "__main__":
@@ -108,8 +140,16 @@ if __name__ == "__main__":
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("--labels", type=Path)
     parser.add_argument(
+        "--verify-cache",
+        action="store_true",
+        help="Compare streaming logits and CTC tokens with full masked inference",
+    )
+    parser.add_argument(
         "--split", choices=["train", "validation"], default="validation"
     )
     args = parser.parse_args()
     torch.set_num_threads(1)
-    print(json.dumps(evaluate(args.checkpoint, args.labels, args.split), indent=2))
+    result = evaluate(
+        args.checkpoint, args.labels, args.split, verify_cache=args.verify_cache
+    )
+    print(json.dumps(result, indent=2))
