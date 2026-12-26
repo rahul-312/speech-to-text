@@ -17,6 +17,17 @@ REVIEW_SHA256 = "33b58142534a104ca77da9bae37706f14a7895415ab26531e197d13528253dc
 CONSENT = "Source-level participant consent documented in https://arxiv.org/abs/2403.01926 section 4.4"
 
 
+def eligible(samples, text):
+    frames = 1 + (max(0, samples - WINDOW) + HOP - 1) // HOP
+    required = len(text) + sum(a == b for a, b in pairwise(text))
+    return RATE <= samples <= 20 * RATE and required <= (frames + 3) // 4
+
+
+def speaker_split(speaker):
+    # Reserve one eighth of the speaker hash space across all runs.
+    return "validation" if speaker[3] in "01" else "train"
+
+
 def select(root):
     rejected = Counter()
     selected = []
@@ -41,14 +52,10 @@ def select(root):
             samples, digest = inspect_audio(root / row["path"])
             if digest != row["pcm_sha256"]:
                 raise ValueError("Staged PCM changed")
-            frames = 1 + (max(0, samples - WINDOW) + HOP - 1) // HOP
-            required = len(text) + sum(a == b for a, b in pairwise(text))
-            if not RATE <= samples <= 20 * RATE or required > (frames + 3) // 4:
+            if not eligible(samples, text):
                 rejected["duration_or_alignment"] += 1
                 continue
-            # Reserve one eighth of the speaker hash space across all runs.
-            if row["speaker"][3] in "01":
-                row["split"] = "validation"
+            row["split"] = speaker_split(row["speaker"])
             row["consent"] = True
             row["permitted_uses"] += f". Local ASR training and evaluation. {CONSENT}."
             row["duration_s"] = samples / RATE

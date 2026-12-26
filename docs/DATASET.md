@@ -81,6 +81,38 @@ Seven retained clips also appeared in the earlier listening sample.
 Keep the original `review.jsonl`, audio and generated labels together with
 the local `v1` manifest and tokenizer.
 
+### Ten-hour Hindi corpus importer
+
+The larger importer reads the pinned IndicVoices Hindi training split directly.
+Use the same access and environment setup as the listening pilot. The command
+below starts a network download. Run it only when storage is available.
+
+```sh
+python -m scripts.indicvoices_corpus asr_artifacts/iv-hi-10h
+```
+
+The defaults target **10 hours of retained training speech** plus **30 minutes
+of validation speech**. Set `--train-seconds`, `--validation-seconds`,
+`--per-speaker` (default 10 clips) and `--scan` (default 50,000 rows) for
+smaller trials. Each split can exceed its target by one complete clip.
+The preflight checks for 3.19 GiB free with these defaults, including a
+2 GiB reserve. The importer checks again every 100 accepted clips.
+Parquet transfers and the Hugging Face cache may require more space.
+
+The source, consent evidence, PCM conversion, speaker hashing and alignment
+screening match the expanded pilot. The importer drops duplicate PCM and
+prevents normalized transcripts from crossing splits. It records source-level
+consent for the pinned stream and uses automated checks only. The output
+contains audio, labels, a summary and a versioned manifest and tokenizer.
+The output directory appears only after both targets and validation succeed.
+An interrupted run restarts from the beginning. To inspect labels by ear,
+run `python -m scripts.listening_review asr_artifacts/iv-hi-10h/labels.jsonl`.
+
+The full import is pending. An offline test replayed existing Hindi WAVs
+through a simulated input stream and loaded 150 training and 23 validation
+clips. The fixture reused pseudonyms as input IDs, so those test splits
+are temporary and must not be combined with the pilot.
+
 ## Common Voice Hindi 28 pilot
 
 Use the [Mozilla Common Voice Scripted Speech Hindi 28 archive](https://mozilladatacollective.com/datasets/cmxnvf0jj00a107o0f9rcrwis).
