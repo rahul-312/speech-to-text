@@ -2,8 +2,15 @@ import { api, SESSION_EXPIRED } from '../api'
 import type { ServerEvent } from '../recorderState'
 import { MAX_EARLY_CHUNKS, CHUNK, SAMPLE_BYTES } from './format'
 
+export type Language = 'auto' | 'hi' | 'en'
+
 // Capture can begin before the server has authenticated the session.
-export function previewSocket(onEvent: (event: ServerEvent) => void, onClose: () => void) {
+export function previewSocket(
+  onEvent: (event: ServerEvent) => void,
+  onClose: () => void,
+  mode: 'features' | 'transcribe' = 'features',
+  language: Language = 'auto',
+) {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
   const ws = new WebSocket(`${scheme}://${location.host}/ws/transcribe`)
   let early: ArrayBuffer[] | null = []
@@ -39,7 +46,9 @@ export function previewSocket(onEvent: (event: ServerEvent) => void, onClose: ()
       timer = setTimeout(() => fail('Server took too long to finish.'), 15000)
     }
   }
-  ws.onopen = () => ws.send(JSON.stringify({ type: 'start', mode: 'features' }))
+  ws.onopen = () => ws.send(JSON.stringify({
+    type: 'start', mode, language: mode === 'transcribe' ? language : undefined,
+  }))
   ws.onclose = () => {
     if (!closed && early) {
       void api.session().then(({ username }) => {
@@ -68,7 +77,7 @@ export function previewSocket(onEvent: (event: ServerEvent) => void, onClose: ()
       early = null
     }
     if (event.type === 'limit') limited = true
-    if (event.type === 'done' && stopping && !limited && event.status === 'completed' && event.samples !== sent)
+    if (mode === 'features' && event.type === 'done' && stopping && !limited && event.status === 'completed' && event.samples !== sent)
       return fail('The server did not confirm all audio samples.')
     onEvent(event)
     if (event.type === 'done') close()

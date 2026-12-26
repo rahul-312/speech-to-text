@@ -19,16 +19,32 @@ class Socket {
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
-function connect() {
+function connect(mode: 'features' | 'transcribe' = 'features') {
   vi.stubGlobal('WebSocket', Socket)
   vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' })
   const event = vi.fn()
   const onClose = vi.fn()
-  const client = previewSocket(event, onClose)
+  const client = previewSocket(event, onClose, mode)
   const ws = Socket.latest
   ws.onopen?.()
   return { client, ws, event, onClose }
 }
+
+test('transcription delivers interim and final text without requiring preview sample counts', () => {
+  const { client, ws, event } = connect('transcribe')
+  expect(JSON.parse(ws.send.mock.calls[0][0]).mode).toBe('transcribe')
+  ws.receive('ready')
+  client.audio(new ArrayBuffer(8))
+  const interim = { type: 'interim', text: 'आज' }
+  const final = { type: 'final', segment: { id: 1, seq: 1, text: 'आज meeting है' } }
+  for (const message of [interim, final]) {
+    ws.onmessage?.({ data: JSON.stringify(message) })
+    expect(event).toHaveBeenLastCalledWith(message)
+  }
+  client.stop()
+  ws.onmessage?.({ data: JSON.stringify({ type: 'done', status: 'completed', id: 't' }) })
+  expect(event).toHaveBeenLastCalledWith({ type: 'done', status: 'completed', id: 't' })
+})
 
 test('buffers audio until ready, then closes only after done', () => {
   const { client, ws } = connect()

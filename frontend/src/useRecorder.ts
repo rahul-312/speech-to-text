@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { capture, micError } from './audio/microphone'
-import { previewSocket } from './audio/previewSocket'
+import { previewSocket, type Language } from './audio/previewSocket'
 import { playReplay } from './replay'
 import { initial, reducer } from './recorderState'
 
@@ -40,7 +40,7 @@ export function useRecorder() {
     dispatch({ type: 'reset' })
   }
 
-  async function start(buffer?: AudioBuffer) {
+  async function start(buffer?: AudioBuffer, language?: Language) {
     reset()
     dispatch({ type: 'connect' })
     let session: RecorderSession | undefined
@@ -92,7 +92,7 @@ export function useRecorder() {
         current.current = null
         setLevel(0)
         dispatch({ type: 'closed' })
-      })
+      }, language ? 'transcribe' : 'features', language)
       await live.initialize(connect, buffer ? undefined : startMic)
     } catch (error) {
       if (session && session !== current.current) return

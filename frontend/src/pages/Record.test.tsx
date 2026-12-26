@@ -4,6 +4,60 @@ import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import Record from './Record'
 
+test('live mode replaces the draft with saved text and opens the recording history', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const tracks = () => []
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: tracks, getAudioTracks: tracks }) } })
+  vi.stubGlobal('AudioContext', class {
+    audioWorklet = { addModule: vi.fn() }
+    resume = vi.fn()
+    close = vi.fn()
+    createBiquadFilter() { return { frequency: {}, Q: {}, connect: vi.fn() } }
+    createMediaStreamSource() { return { connect: (filter: unknown) => filter } }
+  })
+  vi.stubGlobal('AudioWorkletNode', class extends EventTarget {
+    port = { onmessage: null }
+    connect = vi.fn()
+    disconnect = vi.fn()
+  })
+  class Socket {
+    send = vi.fn()
+    close = vi.fn()
+    onopen!: () => void
+    onmessage!: (event: { data: string }) => void
+    receive(data: unknown) { this.onmessage({ data: JSON.stringify(data) }) }
+  }
+  const socket = new Socket()
+  vi.stubGlobal('WebSocket', class { constructor() { return socket } })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<Record />))
+    await act(async () => host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+    await act(async () => Array.from(host.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'Start recording')!.click())
+    socket.onopen()
+    expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({type: 'start', mode: 'transcribe', language: 'auto'})
+    await act(async () => {
+      socket.receive({ type: 'ready', id: 'item', max_ms: 540000 })
+      socket.receive({ type: 'interim', text: 'draft' })
+    })
+    expect(host.textContent).toContain('draft')
+    await act(async () => {
+      socket.receive({ type: 'final', segment: { id: 1, seq: 1, text: 'कल meeting है' } })
+      socket.receive({ type: 'done', id: 'item', status: 'completed' })
+    })
+    expect(host.textContent).not.toContain('draft')
+    expect(host.textContent).toContain('कल meeting है')
+    expect(host.querySelector('a')?.getAttribute('href')).toBe('/history/item')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('Cancel during permission prompt discards a late stream and keeps the page idle', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   let grant!: (stream: MediaStream) => void
