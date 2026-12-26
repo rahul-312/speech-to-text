@@ -5,6 +5,7 @@ import unittest
 import wave
 from pathlib import Path
 
+from scripts.indicvoices_pilot import prepare, select
 from scripts.stage_indicvoices import stage
 
 
@@ -63,3 +64,26 @@ class IndicVoicesTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             stage(interrupted(), self.output)
         self.assertFalse(self.output.exists())
+
+    def test_training_selection(self):
+        rows = [sample(str(i), i + 1) for i in range(30)]
+        rows[-1]["verbatim"] = "invalid"
+        stage(rows, self.output)
+        selected, rejected = select(self.output)
+        self.assertEqual(rejected, {"flagged": 1})
+        self.assertEqual(len(selected), 29)
+        self.assertEqual({r["split"] for r in selected}, {"train", "validation"})
+        with self.assertRaisesRegex(ValueError, "Insufficient coverage"):
+            prepare(self.output)
+        self.assertFalse((self.output / "labels.jsonl").exists())
+        manifest = self.output / "review.jsonl"
+        original = manifest.read_text("utf8")
+        manifest.write_text(original.replace("hindi/train", "hindi/test"), "utf8")
+        with self.assertRaisesRegex(ValueError, "pinned"):
+            select(self.output)
+        manifest.write_text(original, "utf8")
+        (self.output / selected[0]["path"]).write_bytes(
+            sample("changed", 60)["audio_filepath"]["bytes"]
+        )
+        with self.assertRaisesRegex(ValueError, "PCM changed"):
+            select(self.output)

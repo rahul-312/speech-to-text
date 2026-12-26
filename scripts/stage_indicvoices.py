@@ -40,9 +40,9 @@ def stage(rows, output, *, seconds=60, scan=200, per_speaker=3):
 
     if output.exists():
         raise FileExistsError(output)
-    if not (1 <= seconds <= 1800 and 1 <= scan <= 10000 and per_speaker > 0):
+    if not (1 <= seconds <= 2700 and 1 <= scan <= 10000 and per_speaker > 0):
         raise ValueError(
-            "Expected 1-1800 seconds, 1-10000 rows and a positive speaker cap"
+            "Expected 1-2700 seconds, 1-10000 rows and a positive speaker cap"
         )
     output.parent.mkdir(parents=True, exist_ok=True)
     counts = Counter()
