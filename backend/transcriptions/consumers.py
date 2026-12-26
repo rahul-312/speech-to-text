@@ -46,11 +46,12 @@ def valid_control(message):
     kind = message.get("type")
     if kind in ("stop", "pause"):
         return len(message) == 1
-    if kind != "start" or message.keys() - {"type", "mode", "title"}:
+    if kind != "start" or message.keys() - {"type", "mode", "title", "language"}:
         return False
     title = message.get("title", "")
     return (
         message.get("mode", "transcribe") in ("features", "transcribe")
+        and message.get("language", "auto") in ("auto", "hi", "en")
         and isinstance(title, str)
         and len(title) <= 200
         and "\0" not in title
@@ -154,6 +155,7 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
             return
         self.reserved = True
         self.preview = preview
+        self.language = message.get("language", "auto")
         self.runner = asyncio.create_task(self._run(message.get("title")))
 
     def _release_active(self):
@@ -229,7 +231,9 @@ class TranscribeConsumer(AsyncWebsocketConsumer):
                 )
                 completed = True
             else:
-                await Recognition(self.session, self._emit).run(title, self.scope["user"])
+                await Recognition(self.session, self._emit).run(
+                    title, self.scope["user"], self.language
+                )
         except Exception:
             log.exception("Audio session failed")
             await self._emit("error", message="Audio processing failed.")

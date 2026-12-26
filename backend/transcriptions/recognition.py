@@ -59,13 +59,13 @@ class Recognition:
             status=Transcription.Status.RECORDING,
         )
 
-    async def run(self, title, owner):
+    async def run(self, title, owner, language="auto"):
         status = Transcription.Status.INTERRUPTED
         try:
             title = title.strip()[:200] if isinstance(title, str) else ""
             async with AsyncExitStack() as stack:
                 async with asyncio.timeout(15):
-                    engine = await stack.enter_async_context(transcriber.open_transcriber())
+                    engine = await stack.enter_async_context(transcriber.open_transcriber(language))
                 await _protected_write(self._create(title, owner))
                 await self.emit("ready", id=str(self.item.id), max_ms=settings.MAX_RECORDING_MS)
                 if await self._stream(engine):
@@ -74,7 +74,11 @@ class Recognition:
             status = Transcription.Status.INTERRUPTED
             raise
         except transcriber.EngineUnavailable:
-            await self.emit("error", code="unavailable", message="Transcription paused.")
+            await self.emit(
+                "error",
+                code="unavailable",
+                message="Local model unavailable. Check ASR_CHECKPOINT and PyTorch.",
+            )
         except Exception as exc:
             log.exception("Transcription failed")
             await self.emit("error", message=_friendly(exc))
