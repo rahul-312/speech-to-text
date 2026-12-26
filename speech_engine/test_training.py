@@ -6,18 +6,27 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
+from .augmentation import change_speed, mask_features
+
 if importlib.util.find_spec("torch"):
     import torch
 
+    from .beam import PrefixBeam, fit_context
     from .evaluation import check_parity, evaluate
+    from .live import LiveDecoder
     from .model import TinyCTC, greedy_ids
     from .streaming import EncoderStream, GreedyStream
+    from .tokenizer import Tokenizer
     from .training import (
         Recordings,
         batch_loss,
         collate,
+        initialize_from,
         learning_rate,
         prepare,
+        read_features,
         reviewed,
         tones,
         train,
@@ -41,6 +50,42 @@ class TrainingTests(unittest.TestCase):
         x[:, 99:] += 50
         torch.testing.assert_close(y[:, :25], model(x)[:, :25])
         torch.testing.assert_close(y[:, :25], model(x[:, :99]), atol=1e-5, rtol=1e-5)
+
+    def test_beam_preserves_repeats_and_script_switches_across_chunks(self):
+        tok = Tokenizer.fit(["कल call"])
+        chars = tok.encode("कल call")
+        path = [chars[0], *chars[:-1], 0, chars[-1]]
+        logits = torch.full((len(path), tok.size), -30.0)
+        logits[torch.arange(len(path)), path] = 30
+        search = PrefixBeam(tok, fit_context(["कल call"]))
+        for chunk in logits.split(2):
+            text = search.push(chunk)
+        self.assertEqual(text, "कल call")
+
+    def test_warm_start_aligns_characters_and_isolates_recordings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tone.pt"
+            train(list(tones()), path, 1)
+            old = torch.load(path, weights_only=True)
+            target = Tokenizer("b" + old["characters"][::-1])
+            model = TinyCTC(target.size)
+            initialize_from(model, target, path)
+            for char in old["characters"]:
+                original = Tokenizer(old["characters"]).encode(char)[0]
+                torch.testing.assert_close(
+                    model.head.weight[target.encode(char)[0]],
+                    old["model"]["head.weight"][original],
+                )
+            first, second = LiveDecoder(path), LiveDecoder(path)
+            self.assertIs(first.model, second.model)
+            self.assertIsNot(first.encoder, second.encoder)
+            self.assertEqual(second.push(bytes(32000)), [])
+            first.push(bytes([200, 0]) * 1601)
+            self.assertTrue(first.buffer)
+            first.push(None)
+            self.assertFalse(first.buffer)
+            self.assertEqual(first.samples, 0)
+            self.assertEqual(second.push(None), [])
 
     def test_ctc_repeat_and_blank(self):
         path = torch.tensor([1, 1, 0, 1, 2, 2, 0])
@@ -179,6 +224,68 @@ class TrainingTests(unittest.TestCase):
                 torch.load(other, weights_only=True)["model"],
                 rtol=0,
                 atol=0,
+            )
+
+    def test_speed_and_masks(self):
+        t = np.arange(16000) / 16000
+        pcm = (12000 * np.sin(2 * np.pi * 500 * t)).astype("<i2").tobytes()
+        for speed in (9, 10, 11):
+            audio = np.frombuffer(change_speed(pcm, speed), dtype="<i2")
+            self.assertEqual(len(audio), (160000 + speed - 1) // speed)
+            peak = np.abs(np.fft.rfft(audio)).argmax() * 16000 / len(audio)
+            self.assertAlmostEqual(peak, speed * 50, delta=1)
+        frames = torch.ones(100, 80)
+        masked = mask_features(frames, np.random.default_rng(42))
+        self.assertTrue((frames == 1).all())
+        self.assertTrue((masked == 0).any())
+        self.assertGreater(masked.sum().item(), 6000)
+
+    def test_augmented_resume_keeps_clean_statistics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pcm = (np.sin(np.arange(8000) * 0.1) * 8000).astype("<i2").tobytes()
+            with wave.open(str(root / "clip.wav"), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(pcm)
+            labels = root / "labels.jsonl"
+            labels.write_text(
+                json.dumps(
+                    {
+                        "path": "clip.wav",
+                        "speaker": "a",
+                        "source": "test",
+                        "split": "train",
+                        "consent": True,
+                        "language": "en",
+                        "text": "abc",
+                        "permitted_uses": "test",
+                    }
+                ),
+                encoding="utf8",
+            )
+            data = reviewed(labels)
+            # Twelve targets fit the original 13 steps but adding a repeated
+            # character would leave too few steps after a 1.1x speed change.
+            dense = {**data.rows[0], "normalized": "aabcdefghijk"}
+            torch.testing.assert_close(read_features(root, dense, 11), data[0][0])
+            self.assertLess(len(read_features(root, data.rows[0], 11)), len(data[0][0]))
+            _, mean, std, digest = prepare(data)
+            first = root / "first.pt"
+            second = root / "second.pt"
+            train(data, first, epochs=1, augment=True)
+            with self.assertRaisesRegex(ValueError, "augmentation"):
+                train(data, first, epochs=1, resume=True, augment=False)
+            train(data, first, epochs=1, resume=True)
+            train(data, second, epochs=2, augment=True)
+            state = torch.load(first, weights_only=True)
+            self.assertEqual(state["batch"], digest)
+            torch.testing.assert_close(state["mean"], mean)
+            torch.testing.assert_close(state["std"], std)
+            torch.testing.assert_close(
+                state["model"],
+                torch.load(second, weights_only=True)["model"],
+                atol=0,
+                rtol=0,
             )
 
     def test_best_checkpoint_survives_regression_and_resume(self):

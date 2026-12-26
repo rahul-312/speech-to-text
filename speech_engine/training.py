@@ -17,6 +17,7 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset
 
 from .audio import FeatureStream
+from .augmentation import change_speed, mask_features
 from .config import RATE, SAMPLES_PER_CHUNK
 from .data import read_labels
 from .model import TinyCTC, greedy_ids
@@ -42,27 +43,37 @@ def tones():
         yield features(pcm), text
 
 
-def read_features(root, row):
+def required_steps(text):
+    return len(text) + sum(a == b for a, b in pairwise(text))
+
+
+def read_features(root, row, speed=10):
     with wave.open(str(root / row["path"])) as wav:
         pcm = wav.readframes(row["samples"])
     if hashlib.sha256(pcm).hexdigest() != row["pcm_sha256"]:
         raise ValueError("Audio changed during validation")
+    if speed != 10 and len(pcm) * 10 <= 2 * RATE * 20 * speed:
+        candidate = features(change_speed(pcm, speed))
+        if TinyCTC.output_lengths(len(candidate)) >= required_steps(row["normalized"]):
+            return candidate
     return features(pcm)
 
 
 class Recordings(Dataset):
     """Keep validated metadata in memory and extract one clip on demand."""
 
-    def __init__(self, root, rows):
+    def __init__(self, root, rows, rng=None):
         self.root = root
         self.rows = rows
+        self.rng = rng
 
     def __len__(self):
         return len(self.rows)
 
     def __getitem__(self, index):
         row = self.rows[index]
-        return read_features(self.root, row), row["normalized"]
+        speed = 10 if self.rng is None else int(self.rng.integers(9, 12))
+        return read_features(self.root, row, speed), row["normalized"]
 
 
 def reviewed(labels, *, evaluation_rows=None, split="validation"):
@@ -88,8 +99,7 @@ def prepare(examples):
     digest = hashlib.sha256()
     for x, text in examples:
         # Every training character gets a single token in Tokenizer.fit.
-        repeats = sum(a == b for a, b in pairwise(text))
-        if len(text) + repeats > TinyCTC.output_lengths(len(x)):
+        if required_steps(text) > TinyCTC.output_lengths(len(x)):
             raise ValueError("Insufficient CTC steps for transcript")
         texts.append(text)
         variance, center = torch.var_mean(x.double(), dim=0, correction=0)
@@ -105,8 +115,10 @@ def prepare(examples):
     return tokenizer, mean.float(), std, digest.hexdigest()
 
 
-def collate(examples, tokenizer, mean, std):
+def collate(examples, tokenizer, mean, std, rng=None):
     frames = [(x - mean) / std for x, _ in examples]
+    if rng is not None:
+        frames = [mask_features(x, rng) for x in frames]
     targets = [torch.tensor(tokenizer.encode(text)) for _, text in examples]
     return (
         pad_sequence(frames, batch_first=True),
@@ -163,6 +175,22 @@ def validation_key(metrics):
     )
 
 
+def initialize_from(model, tokenizer, path):
+    """Reuse our own encoder and align the CTC head by character, not frequency."""
+    source = torch.load(path, map_location="cpu", weights_only=True)
+    if source["version"] != 1:
+        raise ValueError("Unknown CTC checkpoint")
+    previous = Tokenizer(source["characters"])
+    weights = source["model"]
+    for key in ("head.weight", "head.bias"):
+        target = model.state_dict()[key].clone()
+        target[: tokenizer.start] = weights[key][: previous.start]
+        for char in set(previous.characters) & set(tokenizer.characters):
+            target[tokenizer.encode(char)[0]] = weights[key][previous.encode(char)[0]]
+        weights[key] = target
+    model.load_state_dict(weights)
+
+
 def train(
     examples,
     checkpoint,
@@ -174,7 +202,11 @@ def train(
     validation=None,
     report=None,
     decay_steps=None,
+    augment=None,
+    initialize=None,
 ):
+    if initialize and resume:
+        raise ValueError("Choose initialization or resume")
     legacy = epochs is None
     if legacy:
         if batch_size is not None:
@@ -205,6 +237,8 @@ def train(
     tokenizer, mean, std, fingerprint = prepare(examples)
     torch.manual_seed(42)
     model = TinyCTC(tokenizer.size)
+    if initialize:
+        initialize_from(model, tokenizer, initialize)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
     start = step = 0
     schedule = None if legacy else batch_size
@@ -222,6 +256,9 @@ def train(
         mean, std = state["mean"], state["std"]
         step = state["step"]
         start = state.get("epoch", step)
+        if augment is not None and augment != state.get("augment", False):
+            raise ValueError("Incompatible augmentation setting")
+        augment = state.get("augment", False)
         if "validation_id" in state and state["validation_id"] != validation_id:
             raise ValueError("Incompatible validation data")
         if "decay_steps" in state:
@@ -243,22 +280,28 @@ def train(
                         "best_epoch",
                     )
                 )
+                or saved.get("augment", False) != augment
                 or saved["epoch"] != best_epoch
             ):
                 raise ValueError("Incompatible best checkpoint")
         elif best is not None:
             raise FileNotFoundError(best_path)
 
-    generator = torch.Generator()
-    loader = DataLoader(
-        examples,
-        batch_size=batch_size,
-        shuffle=not legacy,
-        generator=generator,
-        collate_fn=partial(collate, tokenizer=tokenizer, mean=mean, std=std),
-    )
+    if augment and (legacy or not isinstance(examples, Recordings)):
+        raise ValueError("Augmentation requires reviewed labels and --epochs")
     for epoch in range(start + 1, start + epochs + 1):
-        generator.manual_seed(42 + epoch)
+        # Seed augmentation separately so it never changes the shuffle order.
+        rng = np.random.default_rng(42 + epoch) if augment else None
+        data = Recordings(examples.root, examples.rows, rng) if augment else examples
+        loader = DataLoader(
+            data,
+            batch_size=batch_size,
+            shuffle=not legacy,
+            generator=torch.Generator().manual_seed(42 + epoch),
+            collate_fn=partial(
+                collate, tokenizer=tokenizer, mean=mean, std=std, rng=rng
+            ),
+        )
         model.train()
         optimizer.zero_grad()
         total = 0.0
@@ -300,6 +343,7 @@ def train(
             "mean": mean,
             "std": std,
             "decay_steps": decay_steps,
+            "augment": bool(augment),
             "validation_id": validation_id,
             "best": best,
             "best_epoch": best_epoch,
@@ -345,6 +389,16 @@ if __name__ == "__main__":
     )
     parser.add_argument("--resume", action="store_true")
     parser.add_argument(
+        "--initialize",
+        type=Path,
+        help="Start a new run from a local TinyCTC checkpoint",
+    )
+    parser.add_argument(
+        "--augment",
+        action=argparse.BooleanOptionalAction,
+        help="Use training-only speed perturbation and SpecAugment",
+    )
+    parser.add_argument(
         "--decay-steps", type=int, help="Cosine decay horizon in optimizer updates"
     )
     args = parser.parse_args()
@@ -365,5 +419,7 @@ if __name__ == "__main__":
         batch_size=args.batch_size,
         validation=validation,
         decay_steps=args.decay_steps,
+        augment=args.augment,
+        initialize=args.initialize,
         report=lambda result: print(json.dumps(result), flush=True),
     )
