@@ -21,6 +21,7 @@ class EvaluationTests(unittest.TestCase):
             ]
         )
         self.assertEqual(metrics["en"]["cer"], 4 / 6)
+        self.assertEqual(metrics["en"]["empty_predictions"], 1)
         self.assertEqual(metrics["en"]["wer"], 2 / 3)
         self.assertEqual(metrics["hinglish"]["exact"], 1)
         self.assertEqual(score([("en", "a", "a b c")])["en"]["wer"], 2)

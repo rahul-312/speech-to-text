@@ -1,16 +1,20 @@
-"""CPU wiring experiment. Memorize two generated sounds or a tiny reviewed batch."""
+"""Train a tiny CPU Conformer on reviewed speech or generated tones."""
 
 import argparse
 import hashlib
 import json
+import math
 import tempfile
 import wave
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch.nn import functional as F
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader, Dataset
 
 from .audio import FeatureStream
 from .config import RATE, SAMPLES_PER_CHUNK
@@ -46,94 +50,285 @@ def read_features(root, row):
     return features(pcm)
 
 
+class Recordings(Dataset):
+    """Keep validated metadata in memory and extract one clip on demand."""
+
+    def __init__(self, root, rows):
+        self.root = root
+        self.rows = rows
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, index):
+        row = self.rows[index]
+        return read_features(self.root, row), row["normalized"]
+
+
 def reviewed(labels, *, evaluation_rows=None, split="validation"):
-    """Validate every row before fitting. Bound this CPU experiment to tiny sets."""
-    duration = 0
+    rows = []
     for row in read_labels(labels):
-        if evaluation_rows is not None and row["split"] == split:
-            if row["duration_s"] > 20 or len(row["normalized"]) > 2000:
-                raise ValueError("Use short clips for the CPU pilot")
+        selected = evaluation_rows is not None and row["split"] == split
+        if (selected or row["split"] == "train") and (
+            row["duration_s"] > 20 or len(row["normalized"]) > 2000
+        ):
+            raise ValueError("Use clips up to 20 seconds and 2000 characters")
+        if selected:
             evaluation_rows.append(row)
-        if row["split"] != "train":
-            continue
-        duration += row["duration_s"]
-        if row["duration_s"] > 20 or duration > 120:
-            raise ValueError("Use clips up to 20 s and a training batch up to 120 s")
-        yield read_features(labels.resolve().parent, row), row["normalized"]
+        if row["split"] == "train":
+            rows.append(row)
+    return Recordings(labels.resolve().parent, rows)
 
 
 def prepare(examples):
-    tokenizer = Tokenizer.fit(text for _, text in examples)
-    frames = torch.cat([x for x, _ in examples])
-    std, mean = torch.std_mean(frames, dim=0, correction=0)
-    std = std.clamp_min(1e-5)
-    batch = []
+    """Merge per-clip moments, weighting each unpadded frame equally."""
+    count = 0
+    mean = m2 = 0
+    texts = []
     digest = hashlib.sha256()
     for x, text in examples:
-        ids = tokenizer.encode(text)
-        repeats = sum(a == b for a, b in pairwise(ids))
-        if len(ids) + repeats > (len(x) + 3) // 4:
+        # Every training character gets a single token in Tokenizer.fit.
+        repeats = sum(a == b for a, b in pairwise(text))
+        if len(text) + repeats > TinyCTC.output_lengths(len(x)):
             raise ValueError("Insufficient CTC steps for transcript")
+        texts.append(text)
+        variance, center = torch.var_mean(x.double(), dim=0, correction=0)
+        delta = center - mean
+        total = count + len(x)
+        m2 = m2 + variance * len(x) + delta.square() * count * len(x) / total
+        mean = mean + delta * len(x) / total
+        count = total
         digest.update(hashlib.sha256(x.numpy().tobytes()).digest())
         digest.update(hashlib.sha256(text.encode()).digest())
-        batch.append(((x - mean) / std, torch.tensor(ids)))
-    return tokenizer, mean, std, batch, digest.hexdigest()
+    tokenizer = Tokenizer.fit(texts)
+    std = (m2 / count).sqrt().float().clamp_min(1e-5)
+    return tokenizer, mean.float(), std, digest.hexdigest()
 
 
-def train(examples, checkpoint, steps, resume=False):
-    if steps < 1:
-        raise ValueError("Expected positive step count")
+def collate(examples, tokenizer, mean, std):
+    frames = [(x - mean) / std for x, _ in examples]
+    targets = [torch.tensor(tokenizer.encode(text)) for _, text in examples]
+    return (
+        pad_sequence(frames, batch_first=True),
+        torch.tensor([len(x) for x in frames]),
+        torch.cat(targets),
+        torch.tensor([len(t) for t in targets]),
+    )
+
+
+def batch_loss(model, batch):
+    frames, lengths, targets, target_lengths = batch
+    logits = model(frames, lengths).transpose(0, 1)
+    return F.ctc_loss(
+        logits.log_softmax(-1), targets, model.output_lengths(lengths), target_lengths
+    )
+
+
+def save_checkpoint(checkpoint, state):
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=checkpoint.parent) as temp:
+        path = Path(temp) / "tiny.pt"
+        torch.save(state, path)
+        path.replace(checkpoint)
+
+
+@torch.inference_mode()
+def validate(model, validation, tokenizer, mean, std):
+    from .evaluation import score
+
+    model.eval()
+
+    def predictions():
+        for row, (x, text) in zip(validation.rows, validation, strict=True):
+            ids = greedy_ids(model(((x - mean) / std)[None])[0])
+            yield row["language"], text, tokenizer.decode(ids, errors="replace")
+
+    return score(predictions())
+
+
+def learning_rate(step, decay_steps):
+    """Cosine decay from 0.002 to 0.0002, then hold the floor."""
+    if not decay_steps:
+        return 0.002
+    progress = min(step / decay_steps, 1.0)
+    return 0.0002 + 0.0009 * (1 + math.cos(math.pi * progress))
+
+
+def validation_key(metrics):
+    """Pool edit counts across languages. Break WER ties with CER."""
+    return tuple(
+        sum(m[f"{unit}_errors"] for m in metrics.values())
+        / sum(m[f"{unit}s"] for m in metrics.values())
+        for unit in ("word", "character")
+    )
+
+
+def train(
+    examples,
+    checkpoint,
+    steps=None,
+    resume=False,
+    *,
+    epochs=None,
+    batch_size=None,
+    validation=None,
+    report=None,
+    decay_steps=None,
+):
+    legacy = epochs is None
+    if legacy:
+        if batch_size is not None:
+            raise ValueError("Use --batch-size with --epochs")
+        epochs = 100 if steps is None else steps
+        batch_size = 1
+    elif steps is not None:
+        raise ValueError("Choose steps or epochs")
+    elif batch_size is None:
+        batch_size = 4
+    if epochs < 1 or batch_size < 1:
+        raise ValueError("Expected positive epoch/step count and batch size")
+    if decay_steps is not None and decay_steps < 1:
+        raise ValueError("Expected positive decay steps")
     if checkpoint.exists() and not resume:
         raise FileExistsError(checkpoint)
-    tokenizer, mean, std, batch, fingerprint = prepare(examples)
+    best_path = checkpoint.with_name(checkpoint.stem + ".best" + checkpoint.suffix)
+    track = bool(validation) and not legacy
+    validation_id = None
+    best = best_epoch = None
+    if track:
+        identity = [
+            (r["pcm_sha256"], r["normalized"], r["language"]) for r in validation.rows
+        ]
+        validation_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        if best_path.exists() and not resume:
+            raise FileExistsError(best_path)
+    tokenizer, mean, std, fingerprint = prepare(examples)
     torch.manual_seed(42)
     model = TinyCTC(tokenizer.size)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
-    start = 0
+    start = step = 0
+    schedule = None if legacy else batch_size
     if resume:
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if (
             state["version"] != 1
             or state["batch"] != fingerprint
             or state["characters"] != tokenizer.characters
+            or state.get("batch_size") != schedule
         ):
-            raise ValueError("Incompatible checkpoint or training batch")
+            raise ValueError("Incompatible checkpoint, training data or batch size")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
-        start = state["step"]
-    for _ in range(steps):
+        mean, std = state["mean"], state["std"]
+        step = state["step"]
+        start = state.get("epoch", step)
+        if "validation_id" in state and state["validation_id"] != validation_id:
+            raise ValueError("Incompatible validation data")
+        if "decay_steps" in state:
+            if decay_steps is not None and decay_steps != state["decay_steps"]:
+                raise ValueError("Incompatible learning rate schedule")
+            decay_steps = state["decay_steps"]
+        best, best_epoch = state.get("best"), state.get("best_epoch")
+        if track and best_path.exists():
+            saved = torch.load(best_path, map_location="cpu", weights_only=True)
+            if (
+                any(
+                    saved.get(k) != state.get(k)
+                    for k in (
+                        "batch",
+                        "batch_size",
+                        "validation_id",
+                        "decay_steps",
+                        "best",
+                        "best_epoch",
+                    )
+                )
+                or saved["epoch"] != best_epoch
+            ):
+                raise ValueError("Incompatible best checkpoint")
+        elif best is not None:
+            raise FileNotFoundError(best_path)
+
+    generator = torch.Generator()
+    loader = DataLoader(
+        examples,
+        batch_size=batch_size,
+        shuffle=not legacy,
+        generator=generator,
+        collate_fn=partial(collate, tokenizer=tokenizer, mean=mean, std=std),
+    )
+    for epoch in range(start + 1, start + epochs + 1):
+        generator.manual_seed(42 + epoch)
+        model.train()
         optimizer.zero_grad()
-        for x, target in batch:
-            logits = model(x.unsqueeze(0)).transpose(0, 1)
-            loss = F.ctc_loss(
-                logits.log_softmax(-1), target, [len(logits)], [len(target)]
+        total = 0.0
+        for i, batch in enumerate(loader, 1):
+            loss = batch_loss(model, batch)
+            total += loss.item() * len(batch[0])
+            # Legacy --steps accumulates a single update over the entire set.
+            (loss / len(examples) if legacy else loss).backward()
+            if legacy and i != len(loader):
+                continue
+            torch.nn.utils.clip_grad_norm_(
+                model.parameters(), 5, error_if_nonfinite=True
             )
-            (loss / len(batch)).backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 5, error_if_nonfinite=True)
-        optimizer.step()
-    model.eval()
-    with torch.no_grad():
-        exact = sum(
-            greedy_ids(model(x[None])[0]) == target.tolist() for x, target in batch
+            lr = learning_rate(step, decay_steps)
+            optimizer.param_groups[0]["lr"] = lr
+            optimizer.step()
+            optimizer.zero_grad()
+            step += 1
+        if legacy and epoch != start + epochs:
+            continue
+        metrics = (
+            validate(model, validation, tokenizer, mean, std) if validation else None
         )
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=checkpoint.parent) as temp:
-        path = Path(temp) / "tiny.pt"
-        torch.save(
-            {
-                "version": 1,
-                "step": start + steps,
-                "batch": fingerprint,
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "characters": tokenizer.characters,
-                "mean": mean,
-                "std": std,
-            },
-            path,
-        )
-        path.replace(checkpoint)
-    return {"steps": start + steps, "exact": exact, "examples": len(batch)}
+        improved = False
+        if track:
+            key = validation_key(metrics)
+            if best is None or key < best:
+                best, best_epoch = key, epoch
+                improved = True
+        state = {
+            "version": 1,
+            "step": step,
+            "epoch": epoch,
+            "batch_size": schedule,
+            "batch": fingerprint,
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "characters": tokenizer.characters,
+            "mean": mean,
+            "std": std,
+            "decay_steps": decay_steps,
+            "validation_id": validation_id,
+            "best": best,
+            "best_epoch": best_epoch,
+        }
+        if improved:
+            save_checkpoint(best_path, state)
+        save_checkpoint(checkpoint, state)
+        result = {
+            "epoch": epoch,
+            "steps": step,
+            "examples": len(examples),
+            "loss": total / len(examples),
+            "lr": lr,
+        }
+        if metrics:
+            result["validation"] = metrics
+        if track:
+            result.update(best_epoch=best_epoch, best_wer=best[0], best_cer=best[1])
+        if legacy or not isinstance(examples, Recordings):
+            model.eval()
+            with torch.inference_mode():
+                result["exact"] = sum(
+                    greedy_ids(model(((x - mean) / std)[None])[0])
+                    == tokenizer.encode(text)
+                    for x, text in examples
+                )
+        if report:
+            report(result)
+    return result
 
 
 if __name__ == "__main__":
@@ -142,9 +337,33 @@ if __name__ == "__main__":
     parser.add_argument(
         "--labels", type=Path, help="Reviewed JSONL. Defaults to generated tones."
     )
-    parser.add_argument("--steps", type=int, default=100)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--steps", type=int, help="Full-dataset updates (default 100)")
+    mode.add_argument("--epochs", type=int, help="Shuffled minibatch passes")
+    parser.add_argument(
+        "--batch-size", type=int, help="Clips per update with --epochs (default 4)"
+    )
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--decay-steps", type=int, help="Cosine decay horizon in optimizer updates"
+    )
     args = parser.parse_args()
     torch.set_num_threads(1)
-    examples = list(reviewed(args.labels) if args.labels else tones())
-    print(json.dumps(train(examples, args.checkpoint, args.steps, args.resume)))
+    validation = None
+    if args.labels:
+        rows = []
+        examples = reviewed(args.labels, evaluation_rows=rows)
+        validation = Recordings(examples.root, rows)
+    else:
+        examples = list(tones())
+    train(
+        examples,
+        args.checkpoint,
+        args.steps,
+        args.resume,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        validation=validation,
+        decay_steps=args.decay_steps,
+        report=lambda result: print(json.dumps(result), flush=True),
+    )

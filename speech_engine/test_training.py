@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 if importlib.util.find_spec("torch"):
     import torch
@@ -11,7 +12,17 @@ if importlib.util.find_spec("torch"):
     from .evaluation import check_parity, evaluate
     from .model import TinyCTC, greedy_ids
     from .streaming import EncoderStream, GreedyStream
-    from .training import prepare, reviewed, tones, train
+    from .training import (
+        Recordings,
+        batch_loss,
+        collate,
+        learning_rate,
+        prepare,
+        reviewed,
+        tones,
+        train,
+        validation_key,
+    )
 
 
 @unittest.skipUnless(
@@ -116,6 +127,149 @@ class TrainingTests(unittest.TestCase):
             labels.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "consent"):
                 list(reviewed(labels))
+
+    def test_padded_batch_matches_individual_losses(self):
+        data = [(torch.randn(n, 80), text) for n, text in [(13, "aa"), (124, "b")]]
+        tokenizer, mean, std, _ = prepare(data)
+        frames = torch.cat([x for x, _ in data])
+        torch.testing.assert_close(mean, frames.mean(0))
+        torch.testing.assert_close(std, frames.std(0, correction=0))
+        model = TinyCTC(tokenizer.size)
+        batch = collate(data, tokenizer, mean, std)
+        batch[0][0, 13:] = 100
+        loss = batch_loss(model, batch)
+        individual = [
+            batch_loss(model, collate([item], tokenizer, mean, std)) for item in data
+        ]
+        torch.testing.assert_close(loss, torch.stack(individual).mean())
+        loss.backward()
+        self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
+
+    def test_minibatch_resume_and_partial_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.pt"
+            other = Path(tmp) / "other.pt"
+            data = [*tones(), (torch.randn(53, 80), "aa")]
+            train(data, path, epochs=1, batch_size=2)
+            with self.assertRaisesRegex(ValueError, "Incompatible"):
+                train(data, path, epochs=1, batch_size=3, resume=True)
+            result = train(data, path, epochs=1, batch_size=2, resume=True)
+            self.assertEqual((result["epoch"], result["steps"]), (2, 4))
+            train(data, other, epochs=2, batch_size=2)
+            state = torch.load(path, weights_only=True)
+            ref = torch.load(other, weights_only=True)
+            torch.testing.assert_close(state["model"], ref["model"], rtol=0, atol=0)
+
+    def test_cosine_resume(self):
+        self.assertAlmostEqual(learning_rate(0, 4), 0.002)
+        self.assertAlmostEqual(learning_rate(2, 4), 0.0011)
+        self.assertAlmostEqual(learning_rate(6, 4), 0.0002)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "resume.pt"
+            other = Path(tmp) / "all.pt"
+            data = list(tones())
+            train(data, path, epochs=2, decay_steps=4)
+            with self.assertRaisesRegex(ValueError, "schedule"):
+                train(data, path, epochs=1, resume=True, decay_steps=6)
+            result = train(data, path, epochs=1, resume=True)
+            self.assertAlmostEqual(result["lr"], 0.0011)
+            train(data, other, epochs=3, decay_steps=4)
+            torch.testing.assert_close(
+                torch.load(path, weights_only=True)["model"],
+                torch.load(other, weights_only=True)["model"],
+                rtol=0,
+                atol=0,
+            )
+
+    def test_best_checkpoint_survives_regression_and_resume(self):
+        def metrics(words, chars):
+            return {
+                "hi": {
+                    "words": 10,
+                    "word_errors": words,
+                    "characters": 40,
+                    "character_errors": chars,
+                }
+            }
+
+        pooled = {
+            **metrics(2, 6),
+            "en": {
+                "words": 2,
+                "word_errors": 1,
+                "characters": 8,
+                "character_errors": 6,
+            },
+        }
+        self.assertEqual(validation_key(pooled), (0.25, 0.25))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "speech_engine.training.validate",
+                side_effect=[
+                    metrics(4, 10),
+                    metrics(4, 8),
+                    metrics(5, 6),
+                    metrics(3, 12),
+                ],
+            ),
+        ):
+            path = Path(tmp) / "tiny.pt"
+            best = Path(tmp) / "tiny.best.pt"
+            data = list(tones())
+            held = Recordings(
+                Path(tmp), [{"language": "hi", "normalized": "a", "pcm_sha256": "test"}]
+            )
+            train(data, path, epochs=3, validation=held)
+            self.assertEqual(torch.load(best, weights_only=True)["epoch"], 2)
+            self.assertEqual(torch.load(path, weights_only=True)["epoch"], 3)
+            train(data, path, epochs=1, validation=held, resume=True)
+            self.assertEqual(torch.load(best, weights_only=True)["epoch"], 4)
+            held.rows[0]["normalized"] = "changed"
+            with self.assertRaisesRegex(ValueError, "validation"):
+                train(data, path, epochs=1, validation=held, resume=True)
+
+    def test_over_two_minutes_and_epoch_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            labels = Path(tmp) / "labels.jsonl"
+            rows = []
+            for i in range(8):
+                name = f"{i}.wav"
+                with wave.open(str(labels.parent / name), "wb") as wav:
+                    wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                    wav.writeframes(bytes((i, 0)) * 16000 * (18 if i < 7 else 1))
+                rows.append(
+                    {
+                        "path": name,
+                        "split": "train" if i < 7 else "validation",
+                        "speaker": f"speaker{i}",
+                        "source": "fixture",
+                        "permitted_uses": "test",
+                        "consent": True,
+                        "language": "en",
+                        "text": "a" if i < 7 else "z",
+                    }
+                )
+            labels.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            selected = []
+            data = reviewed(labels, evaluation_rows=selected)
+            reports = []
+            path = Path(tmp) / "long.pt"
+            train(
+                data,
+                path,
+                epochs=2,
+                batch_size=3,
+                report=reports.append,
+                validation=Recordings(data.root, selected),
+            )
+            self.assertEqual([r["steps"] for r in reports], [3, 6])
+            for report in reports:
+                metrics = report["validation"]["en"]
+                self.assertEqual(metrics["clips"], 1)
+                self.assertIn("cer", metrics)
+                self.assertIn("wer", metrics)
+            self.assertEqual(torch.load(path, weights_only=True)["characters"], "a")
 
     def test_resume_and_batch_identity(self):
         with tempfile.TemporaryDirectory() as tmp:

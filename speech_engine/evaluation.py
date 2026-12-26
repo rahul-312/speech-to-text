@@ -33,6 +33,7 @@ def score(pairs):
             raise ValueError("Empty reference")
         counts[language].update(
             clips=1,
+            empty_predictions=int(not hyp),
             exact=int(ref == hyp),
             characters=len(ref),
             character_errors=distance(ref, hyp),
@@ -77,10 +78,12 @@ def evaluate(checkpoint, labels=None, split="validation", *, verify_cache=False)
     if split not in ("validation", "train"):
         raise ValueError("Use train or validation")
     selected = []
-    examples = list(
-        reviewed(labels, evaluation_rows=selected, split=split) if labels else tones()
+    examples = (
+        reviewed(labels, evaluation_rows=selected, split=split)
+        if labels
+        else list(tones())
     )
-    tokenizer, _, _, _, fingerprint = prepare(examples)
+    tokenizer, _, _, fingerprint = prepare(examples)
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if (
         state["version"] != 1
