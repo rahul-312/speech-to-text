@@ -27,6 +27,8 @@ ALLOWED_HOSTS = [
 if os.getenv("RENDER_EXTERNAL_HOSTNAME"):  # set automatically by Render
     ALLOWED_HOSTS.append(os.environ["RENDER_EXTERNAL_HOSTNAME"])
 CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in ALLOWED_HOSTS]
+if DEBUG:
+    CSRF_TRUSTED_ORIGINS.extend(["http://localhost:5173", "http://127.0.0.1:5173"])
 # Uvicorn verifies the proxy address and supplies the ASGI scheme.
 SECURE_SSL_REDIRECT = not DEBUG
 SECURE_HSTS_SECONDS = 0 if DEBUG else 3600
@@ -98,6 +100,7 @@ MAX_API_BODY_BYTES = 1024 * 1024
 # Resource limits for preview and recognition sessions.
 MAX_RECORDING_MS = 9 * 60 * 1000
 ENABLE_FEATURE_PREVIEW = os.getenv("ENABLE_FEATURE_PREVIEW", "1") == "1"
+ASR_CHECKPOINT = os.getenv("ASR_CHECKPOINT", "")
 
 
 def bounded_int(name, default, maximum):

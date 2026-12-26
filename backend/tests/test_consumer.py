@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import wave
 
 import pytest
 from channels.testing import WebsocketCommunicator
@@ -48,7 +49,7 @@ def engine(monkeypatch, settings):
     holder = FakeEngine
 
     @contextlib.asynccontextmanager
-    async def fake_open():
+    async def fake_open(language="auto"):
         yield holder()
 
     monkeypatch.setattr(transcriber, "open_transcriber", fake_open)
@@ -101,6 +102,28 @@ async def test_disabled_engine_creates_no_recording(settings):
     await ws.disconnect()
     assert await Transcription.objects.acount() == 0
     assert admission.active == 0
+
+
+async def test_local_model_replay_and_history(settings):
+    root = settings.PROJECT_DIR / "asr_artifacts" / "mixed"
+    bundle = root / "recognizer.pt"
+    if not bundle.exists():
+        pytest.skip("Optional local mixed-language checkpoint")
+    settings.ASR_CHECKPOINT = str(bundle)
+    ws = await start(mode="transcribe")
+    ready = await until(ws, "ready")
+    with wave.open(str(root / "mixed-0.wav")) as wav:
+        while audio := wav.readframes(1600):
+            await ws.send_to(bytes_data=audio)
+    await ws.send_json_to({"type": "stop"})
+    messages = await until(ws, "done")
+    await ws.disconnect()
+    assert any(m["type"] == "interim" for m in messages)
+    segments = [m["segment"]["text"] for m in messages if m["type"] == "final"]
+    assert segments and messages[-1]["status"] == "completed"
+    item = await Transcription.objects.aget(pk=ready[-1]["id"])
+    assert item.owner_id == ws.scope["user"].pk
+    assert [s.text async for s in item.segments.order_by("seq")] == segments
 
 
 async def test_preview_isolated_streams_stop_and_disconnect(settings):
@@ -309,7 +332,7 @@ async def test_recognizer_failures_release_context(engine, method, monkeypatch):
     closed = asyncio.Event()
 
     @contextlib.asynccontextmanager
-    async def managed():
+    async def managed(language="auto"):
         try:
             yield engine()
         finally:

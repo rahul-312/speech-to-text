@@ -1,4 +1,4 @@
-"""Small causal Conformer for single-utterance CTC experiments."""
+"""Small causal Conformer for CTC experiments."""
 
 import torch
 from torch import nn
@@ -75,7 +75,7 @@ class ConformerBlock(nn.Module):
 
 
 class TinyCTC(nn.Module):
-    """Input [batch, frames, bins]. Use equal lengths, without padding."""
+    """Input [batch, frames, bins], optionally right-padded."""
 
     def __init__(self, vocabulary, width=64, layers=2):
         super().__init__()
@@ -88,7 +88,11 @@ class TinyCTC(nn.Module):
         self.blocks = nn.ModuleList(ConformerBlock(width) for _ in range(layers))
         self.head = nn.Linear(width, vocabulary)
 
-    def forward(self, features):
+    @staticmethod
+    def output_lengths(lengths):
+        return (lengths + 3) // 4
+
+    def forward(self, features, lengths=None):
         x = self.subsample(features.transpose(1, 2)).transpose(1, 2)
         # Four 40 ms steps per chunk. Attend to four previous chunks
         # and the current chunk up to the query, never to a future frame.
@@ -97,8 +101,15 @@ class TinyCTC(nn.Module):
         mask = (steps > query) | (
             steps < query // CHUNK_STEPS * CHUNK_STEPS - LEFT_STEPS
         )
+        # Causality keeps padded keys out of every valid query. Zero padded
+        # states explicitly without creating fully masked attention rows.
+        padding = None
+        if lengths is not None:
+            padding = steps[None, :] >= self.output_lengths(lengths)[:, None]
         for block in self.blocks:
             x = block(x, mask)
+            if padding is not None:
+                x = x.masked_fill(padding.unsqueeze(-1), 0)
         return self.head(x)
 
 

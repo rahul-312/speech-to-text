@@ -1,6 +1,6 @@
 # CPU training check
 
-The small Conformer runs separately from the application. Install the speech
+Training runs separately from the application. Install the speech
 requirements in a training environment and add CPU PyTorch. The local check
 used Python 3.13 and PyTorch 2.16.0+cpu.
 
@@ -14,21 +14,132 @@ python -m unittest discover -s speech_engine -t .
 
 The default batch uses two generated tone sequences in opposite orders,
 with arbitrary character labels. Exact matches check CTC wiring only.
-For a small set of [reviewed recordings](DATASET.md), use a fresh checkpoint.
+
+## Train on reviewed speech
+
+Start with a fresh checkpoint and [reviewed recordings](DATASET.md).
+The second command adds two more epochs.
 
 ```sh
-python -m speech_engine.training asr_artifacts/tiny.pt --labels asr_artifacts/pilot/labels.jsonl
+python -m speech_engine.training asr_artifacts/tiny.pt --labels asr_artifacts/pilot/labels.jsonl --epochs 5 --batch-size 4
+python -m speech_engine.training asr_artifacts/tiny.pt --labels asr_artifacts/pilot/labels.jsonl --epochs 2 --batch-size 4 --resume
 ```
 
 All labels pass through the dataset validator. Only training examples
 contribute characters, feature means, standard deviations and gradients.
-The CPU experiment holds up to 120 seconds of training features in memory,
-with at most 20 seconds per training clip. Each optimizer step traverses
-the complete batch one utterance at a time. The exact count measures
-memorization on that batch. Use separate speakers to measure generalization
-in a later experiment.
+The trainer scans training clips once for frame statistics and the data
+fingerprint, then reads features on demand. Keep each clip at or below
+20 seconds. Each epoch shuffles the training rows, pads each batch to its
+longest clip and updates weights once per batch, including a short final
+batch. CTC uses each clip's actual subsampled length. Reduce the batch size
+from its default of four if memory runs low.
 
-Use only trusted local checkpoints. Resume adds steps and requires the same
+Each epoch replaces the latest checkpoint and prints a JSON line with cumulative
+epoch and optimizer step counts, mean training loss and per-language
+validation CER and WER as fractions. Validation uses full masked inference
+and is omitted when there are no validation clips. Resume uses the same
+batch size and continues the shuffle sequence from the last saved epoch.
+
+With validation data, epoch mode also saves `tiny.best.pt` beside `tiny.pt`.
+It ranks checkpoints by total word edits divided by total reference words
+across languages, breaking ties with pooled CER. Exact ties keep the earlier
+epoch. The logged `best_cer` belongs to the selected epoch. Keep both files
+together and resume from `tiny.pt` with the original validation split.
+Older runs start tracking best scores at the first resumed evaluation.
+
+The default learning rate remains 0.002. For cosine decay add
+`--decay-steps 740` to reach 0.0002 after 740 optimizer updates and
+hold there. The log reports the last update's rate. Resume restores the
+horizon and update count. With 294 clips and batches of four, each epoch
+has 74 updates including the short final batch.
+
+### Training-only augmentation
+
+Use a fresh output path for an augmented run on the existing pilot.
+
+```sh
+python -m speech_engine.training asr_artifacts/iv-hi-pilot/augmented.pt --labels asr_artifacts/iv-hi-pilot/labels.jsonl --epochs 10 --batch-size 4 --augment
+```
+
+Each training clip gets a random 0.9×, 1.0× or 1.1× playback speed.
+A windowed sinc filter limits aliasing during resampling. The trainer uses
+the original speed if the result would exceed 20 seconds or leave too few
+CTC steps for the target and its repeated characters. After normalization,
+SpecAugment masks up to eight Mel bins and up to 10% of the frames (maximum
+40 frames) before padding. The original audio, normalization statistics,
+training fingerprint and validation inputs stay unchanged.
+
+Augmentation defaults off. Resume inherits the saved setting and rejects a
+conflicting flag. A separate epoch-seeded generator preserves shuffle order
+and makes the transforms repeatable across resume. In a two-epoch smoke test
+on 294 clips the loss fell from 4.83 to 3.61. All 44 validation predictions
+were empty at epoch two. A longer controlled comparison is still needed.
+
+### Local live transcription
+
+Use a trusted local bundle. Install CPU PyTorch in the Django environment
+as shown above, then set `ASR_CHECKPOINT=asr_artifacts/mixed/recognizer.pt`
+in the project `.env` and restart Django. Paths are relative to the project
+root unless absolute. The default Docker image excludes PyTorch and weights.
+The browser sends PCM to Django. No external recognition service is used.
+
+To rebuild this diagnostic on Windows, start with the [Hindi pilot](DATASET.md#expanded-hindi-training-pilot)
+and its original ten-epoch checkpoint. Use fresh output paths. The first
+command needs the local David and Zira desktop voices in Windows PowerShell.
+
+```powershell
+./scripts/synthetic_english.ps1 -Output asr_artifacts/local-prompts
+python -m scripts.mixed_pilot asr_artifacts/iv-hi-pilot/labels.jsonl asr_artifacts/local-prompts asr_artifacts/mixed
+python -m speech_engine.training asr_artifacts/mixed/live.pt --labels asr_artifacts/mixed/labels.jsonl --initialize asr_artifacts/iv-hi-pilot/tiny.pt --epochs 10 --batch-size 4 --decay-steps 1090
+python -m scripts.export_local asr_artifacts/mixed/live.pt asr_artifacts/mixed/labels.jsonl asr_artifacts/mixed/recognizer.pt
+```
+
+Initialization reuses the custom encoder and remaps shared CTC labels by
+character. The new run refits normalization, resets optimizer state and
+trains on 294 Hindi clips, 96 synthesized English prompts and 45 joins
+of Hindi and English training clips. The export uses the final checkpoint,
+fits up to five characters of context from training labels and replays
+validation through the live decoder. The training log ranks checkpoints
+using greedy decoding. Exported bundles use prefix beam search instead.
+
+| Live replay setting | Validation clips | CER | WER |
+| --- | ---: | ---: | ---: |
+| Both scripts, natural Hindi | 44 | 62.52% | 92.26% |
+| Hindi only, same clips | 44 | 62.54% | 92.26% |
+| Both scripts, synthetic English | 12 | 57.81% | 93.33% |
+| English only, same clips | 12 | 55.48% | 88.33% |
+| Both scripts, joined Hindi and English | 12 | 56.77% | 91.67% |
+
+No validation transcript matched exactly. The English check holds out a
+synthetic voice and combinations of familiar phrases. The joined examples
+reuse validation audio fragments, with different voices for each language.
+They test script transitions only. Natural English and spontaneous Hinglish
+accuracy remain unknown. The 600 ms quiet threshold and 20 second segment
+cap can split speech. Test these with actual microphones before deployment.
+
+### Four-speaker learning diagnostic
+
+Run this on the [expanded Hindi pilot](DATASET.md#expanded-hindi-training-pilot).
+Use a fresh output name. The script writes a matching subset JSONL beside
+the original labels and saves logs and checkpoints in the output directory.
+
+```sh
+python -m scripts.ctc_diagnostic asr_artifacts/iv-hi-pilot/labels.jsonl asr_artifacts/iv-hi-pilot/diagnostic
+python -m speech_engine.evaluation asr_artifacts/iv-hi-pilot/diagnostic/cosine.best.pt --labels asr_artifacts/iv-hi-pilot/diagnostic.jsonl --verify-cache
+```
+
+The script takes the first four distinct speakers in each split with a
+5–9 second recording, one clip per speaker. Both runs initialize with seed
+42 and use 300 updates on the same batch of four. One keeps the rate
+constant and the other uses a 300-update cosine schedule. Compare training
+and held-out scores at the same final update. Selecting a checkpoint on four
+validation clips gives a noisy estimate of performance.
+
+The original `--steps` mode (default 100 steps) accumulates gradients across
+all training clips before each update and saves once at the end. It reports
+training exact matches. Keep existing step-based checkpoints in this mode.
+
+Use only trusted local checkpoints. Resume requires the same
 training features and labels in the same order. Checkpoints include the model,
 optimizer, vocabulary and per-bin normalization. The encoder uses two width-64
 blocks, causal 4× subsampling and masked attention. Training processes full
@@ -85,7 +196,7 @@ recording. Pass normalized frames shaped `[time, 80]` to the encoder with
 returned logits tensor to the greedy decoder. Set `final=True` on the
 last encoder call, including an empty tail, to flush pending frames.
 Accumulate token IDs and decode them with the checkpoint vocabulary.
-These experimental modules run separately from Django.
+The local Django adapter uses the same streaming encoder with one decoder per socket.
 
 The encoder processes 16 input frames per chunk and retains up to 16
 attention steps and six convolution steps per block. A local one-thread

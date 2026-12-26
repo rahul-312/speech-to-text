@@ -5,9 +5,12 @@ Dataset preparation and history read-aloud support Hindi, English, Kannada,
 Telugu, Tamil, Malayalam, Bengali, Gujarati, Punjabi (Gurmukhi) and Odia.
 Read-aloud switches voices by script and depends on device voices.
 
-**The app can record, play back and analyze audio. It does not recognize words yet.**
-The Gemini integration has been removed. The current preview uses our own
-NumPy feature extractor and requires no transcription API key or model weights.
+**Experimental live transcription is available with the local TinyCTC bundle.**
+On the Record page, check **Transcribe live and save to History**, choose
+Hindi, English or mixed speech and start recording or replay a WAV.
+Expect frequent errors. Review the text before using it.
+Preview remains the default and works without model weights or an API key.
+See [local model setup and results](docs/TINY_CTC.md#local-live-transcription).
 
 For local research, see [dataset preparation](docs/DATASET.md) and the
 [tiny Conformer training and cached inference check](docs/TINY_CTC.md).
@@ -20,13 +23,16 @@ The training check uses generated tones by default and runs separately from the 
 | In the app | What happens |
 | --- | --- |
 | **Record → Microphone** | Start recording, speak and press **Stop**. Listen to **Your recording**, discard it or record again. |
-| **Record → Test a WAV file** | Choose a file. **Play locally** lets you listen in the browser. **Replay** sends audio through the same engine as the microphone while you listen. Pause, resume or stop at any point. |
+| **Record → Test a WAV file** | Choose a file. **Play locally** lets you listen in the browser. **Replay** sends audio through the same engine as the microphone. Pause and resume are available in preview mode. |
 | **Mel spectrum** | Watch the energy in 80 frequency bands change as the server processes the audio. The counters show the audio duration, feature frames and cumulative extraction time. |
 | **History** | Add text manually, search titles and text, rename entries, edit or delete segments, and delete entries. Open an entry to copy, download or read it aloud using the device's available voices. |
 
 ### What gets saved
 
 Microphone capture and **Replay** send audio to the Django server for processing.
+With transcription enabled, Django saves text segments in the signed-in
+account's History. The server keeps no audio recording. Discarding local
+playback leaves the saved transcript in History.
 The preview creates no database entry and does not save audio, features or text
 on the server. **Play locally** and listening back after Stop use the browser
 player without sending the audio again.
@@ -61,15 +67,55 @@ Exact dependencies are in [backend requirements](requirements.txt),
 | Capture, playback or transport | [useRecorder](frontend/src/useRecorder.ts) coordinates [microphone capture](frontend/src/audio/microphone.ts), [WAV replay](frontend/src/replay.ts) and the [preview socket](frontend/src/audio/previewSocket.ts). |
 | Audio UI | [Record](frontend/src/pages/Record.tsx) composes [WavInput](frontend/src/components/WavInput.tsx) and [FeaturePanel](frontend/src/components/FeaturePanel.tsx). |
 | WebSocket messages and limits | [consumers.py](backend/transcriptions/consumers.py) handles authentication and socket lifecycle. [session.py](backend/transcriptions/session.py) owns buffering, pause, Stop and timeouts. |
-| Preview or future recognition | [feature_preview.py](backend/transcriptions/feature_preview.py) sends temporary summaries. Implement the [recognizer interface](backend/transcriptions/transcriber.py) to use [recognition.py](backend/transcriptions/recognition.py) for interim events and saved segments. |
+| Preview and recognition | [feature_preview.py](backend/transcriptions/feature_preview.py) sends temporary summaries. The [local recognizer](backend/transcriptions/transcriber.py) supplies [recognition.py](backend/transcriptions/recognition.py) with interim events and saved segments. |
 | History | [DRF views](backend/transcriptions/views.py) and [serializers](backend/transcriptions/serializers.py) handle saved text independently of recording. |
 | Speech research | [Model](speech_engine/model.py), [training](speech_engine/training.py) and [streaming inference](speech_engine/streaming.py) run independently of Django. |
 
 ## Custom ASR experiment
 
-**The local model memorized four Hindi recordings and transcribed neither
-of the two unseen recordings correctly.** The experiment starts from random weights, uses no hosted
-recognition services or pretrained models and runs outside the recording UI.
+The local Conformer starts from random weights. Training runs outside the recording UI.
+The experiments use no hosted recognition services or pretrained models.
+
+### Hindi minibatch experiment
+
+The [IndicVoices pilot](docs/DATASET.md#expanded-hindi-training-pilot)
+uses 294 training clips (35 min 27 s, 67 speakers) and 44 validation
+clips (5 min 47 s, 14 other speakers). Audio hashes, speaker IDs and
+normalized transcripts are disjoint across these local splits. Labels
+received automated checks only. The official validation split stays unused.
+
+After ten CPU epochs with batches of four (740 updates), mean training
+loss fell from 4.248 to 2.907. The final checkpoint still struggles to
+recognize words even on the training data.
+
+| Split | Exact transcripts | Empty predictions | CER | WER |
+| --- | ---: | ---: | ---: | ---: |
+| Training, full inference | 0/294 | 6 | 75.90% | 98.51% |
+| Validation, cached streaming | 0/44 | 0 | 76.61% | 98.86% |
+
+Cached and full inference produced identical token sequences on all 44
+validation clips. The largest absolute logit difference was 4.77 × 10⁻⁶.
+Epoch eight had the lowest validation WER (96.47%). This run retained
+only epoch ten. The trainer now saves a separate best checkpoint.
+Common Voice below uses a different evaluation set.
+
+### Learning-rate comparison
+
+The [controlled diagnostic](docs/TINY_CTC.md#four-speaker-learning-diagnostic)
+repeated four 5–9 second training clips for 300 updates and scored four
+other speakers. Both runs reproduced three training clips exactly and
+zero validation clips. The table compares final scores with the checkpoint
+selected by validation WER, using CER to break ties.
+
+| Rate | Final training CER | Final validation CER | Final validation WER | Selected update | Selected validation CER | Selected validation WER |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Constant | 0.77% | 81.73% | 114.29% | 121 | 83.76% | 100% |
+| Cosine decay | 0.38% | 82.74% | 100% | 172 | 80.71% | 100% |
+
+Insertions can push WER above 100%. Both selected checkpoints matched
+full inference in cached decoding on all four clips. The model can memorize
+longer examples with enough repetitions. This small comparison gives no
+clear reason to change the default rate for the full dataset.
 
 ### First human speech experiment
 
@@ -107,12 +153,14 @@ second checkpoint against full-clip inference with the same attention mask.
 | [AI4Bharat IndicVoices](docs/DATASET.md#indicvoices-hindi-listening-pilot) Hindi | 16 | 11 | 59.932 s | 5,977 | Training candidates |
 | **Total** | **275** | **Unknown** | **48 min 4.047 s** | **288,124** | **28 train, 243 validation, 4 test** |
 
-None of these clips contributed to the model. All 275 WAVs passed PCM hash,
+These earlier samples were separate from the Common Voice experiment.
+Seven IndicVoices clips recur in the larger pilot, five in training and
+two in validation. All 275 WAVs passed PCM hash,
 duration and finite-feature checks. No PCM hashes repeated across these
 clips and the six trimmed Common Voice recordings. In FLEURS, six labels
 need script review and three recordings reached full scale.
 These flags guide listening checks. Every audio and transcript pair still
-needs review. Individual consent remains unconfirmed and FLEURS lacks
+needs listening review. FLEURS lacks
 speaker IDs. The [dataset guide](docs/DATASET.md) covers source credits,
 licenses, conversion and the requirements for a training release.
 Generate [offline listening pages](docs/DATASET.md#listen-offline) to check
@@ -139,9 +187,12 @@ python -m speech_engine.training asr_artifacts/tones.pt --resume --steps 10
 ```
 
 The checkpoint stores weights, optimizer state, step count, vocabulary,
-normalization statistics and a training batch fingerprint. The small CPU
-experiment accepts reviewed training clips up to 20 seconds each and
-120 seconds in total. Datasets and checkpoints stay outside Git and Docker.
+normalization statistics and a training data fingerprint. For reviewed
+speech, use [minibatch training](docs/TINY_CTC.md#train-on-reviewed-speech)
+with `--epochs 5 --batch-size 4`. Clips can be up to 20 seconds each.
+Features load on demand. Each epoch saves a checkpoint and reports CER
+and WER by language when validation clips are available.
+Datasets and checkpoints stay outside Git and Docker.
 
 ### Cached inference benchmark
 
@@ -378,6 +429,17 @@ handshakes. Never include account credentials in socket messages.
 | GET, PATCH, DELETE | `/api/transcriptions/{id}` | Read, rename or delete an entry |
 | PATCH, DELETE | `/api/transcriptions/{id}/segments/{segment_id}` | Edit text or delete a segment |
 
+### WebSocket transcription
+
+Send `{"type":"start","mode":"transcribe","language":"auto"}` to
+`/ws/transcribe` and wait for `ready` with the history ID. Language
+`auto` permits both scripts. Use `hi` or `en` to restrict the decoder.
+Stream the same PCM as preview. Replace the draft on each `interim`,
+append each saved `final.segment` once and clear the draft. Send
+`{"type":"stop"}` to flush the last utterance and wait for `done`.
+If PyTorch or the checkpoint is missing, the application reports an error
+before creating a history entry.
+
 ### WebSocket preview
 
 1. Connect to `/ws/transcribe`. Send `{"type":"start","mode":"features"}`.
@@ -398,9 +460,9 @@ require those libraries.
 
 | Check | Result |
 | --- | --- |
-| Speech engine | 36 passed, including resampling, causal output, cache verification, checkpoint resume, held-out data isolation, IndicVoices streaming limits, listening pages and error metrics |
-| Backend with SQLite | 65 passed, 3 PostgreSQL-specific tests skipped |
-| Frontend | 42 passed |
+| Speech engine | 49 passed with optional dependencies |
+| Backend with SQLite | 66 passed with local replay fixture, 3 PostgreSQL-specific tests skipped |
+| Frontend | 44 passed |
 | Ruff, Oxlint, TypeScript and Vite production build | Passed |
 
 Run each block from the repository root. Activate the Python environment first.
@@ -489,12 +551,11 @@ and playback, unplug the mic and confirm the session releases the device.
 
 The [dataset guide](docs/DATASET.md) covers recording multilingual clips,
 checking speaker splits and building a versioned manifest and tokenizer.
-Expand the IndicVoices pilot toward 30 minutes across at least 20 Hindi
-speakers. Review labels and permissions and add minibatch training to
-move beyond the current 120-second limit. Collect reviewed English
-and code-switched speech. Measure
-character and word error rates on unseen speakers before connecting the
-decoder to Django Channels and enabling automatic transcript saving.
+Review the IndicVoices labels by ear and compare [training-only augmentation](docs/TINY_CTC.md#training-only-augmentation)
+against the baseline on the 294-clip split. The [ten-hour importer](docs/DATASET.md#ten-hour-hindi-corpus-importer)
+has passed an offline trial. The full download is pending. Collect reviewed English
+and code-switched speech. Measure live recognition on unseen speakers
+and physical microphones before relying on saved transcripts.
 
 See the [streaming ASR plan](docs/STREAMING_ASR_PLAN.md) and
 [free cloud setup](docs/FREE_CLOUD_SETUP.md). Keep private audio under

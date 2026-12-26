@@ -101,6 +101,23 @@ def test_owner_isolation(api, django_user_model):
     assert Transcription.objects.get(pk=row["id"]).owner == api.owner
 
 
+@pytest.mark.parametrize("origin", ["http://localhost:5173", "http://127.0.0.1:5173"])
+def test_vite_login_requires_trusted_origin_and_token(django_user_model, origin):
+    credentials = {"username": "test", "password": "test-password"}
+    django_user_model.objects.create_user(**credentials)
+    client = APIClient(enforce_csrf_checks=True)
+    url = "/api/session"
+    client.get(url)
+    token = client.cookies["csrftoken"].value
+    assert client.post(url, credentials, HTTP_ORIGIN=origin).status_code == 403
+    assert client.post(
+        url, credentials, HTTP_ORIGIN="http://localhost:9999", HTTP_X_CSRFTOKEN=token
+    ).status_code == 403
+    response = client.post(url, credentials, HTTP_ORIGIN=origin, HTTP_X_CSRFTOKEN=token)
+    assert response.status_code == 200
+    assert response.json()["username"] == "test"
+
+
 def test_session_csrf_and_logout(django_user_model):
     django_user_model.objects.create_user("test", password="password")
     client = APIClient(enforce_csrf_checks=True)

@@ -40,9 +40,78 @@ The December 23 pilot used the default limits and the revision pinned in
 | Automated checks | 16 matching PCM hashes and page links, no duplicate PCM or script or full-scale flags |
 | Training use | 0 clips pending listening and permission review |
 
-Open `asr_artifacts/indicvoices-hi/listen.html` locally. The next pilot
-targets 30 minutes across at least 20 speakers. Count the final retained
-clips after review and check speaker overlap before training.
+Open `asr_artifacts/indicvoices-hi/listen.html` locally.
+
+### Expanded Hindi training pilot
+
+The December 26 experiment uses the same pinned AI4Bharat IndicVoices
+Hindi training split. The [dataset card](https://huggingface.co/datasets/ai4bharat/IndicVoices)
+lists CC BY 4.0. The [collection paper, section 4.4](https://arxiv.org/html/2403.01926v1)
+documents participant consent. The importer records consent on that
+source-level basis for this local experiment. Individual forms were not
+inspected. Labels come from the corpus and received automated checks only.
+Review the listening page before treating these as manually verified pairs.
+
+Use a new directory, the staging dependencies above and [CPU PyTorch](TINY_CTC.md).
+The importer checks the staging manifest against the SHA-256 of this
+specific pilot before writing labels. A changed selection needs a separate
+review of its provenance and permissions.
+
+```sh
+python -m scripts.stage_indicvoices asr_artifacts/iv-hi-pilot --seconds 2700 --scan 1500 --per-speaker 10
+python -m scripts.indicvoices_pilot asr_artifacts/iv-hi-pilot
+python -m speech_engine.training asr_artifacts/iv-hi-pilot/tiny.pt --labels asr_artifacts/iv-hi-pilot/labels.jsonl --epochs 10 --batch-size 4
+python -m speech_engine.evaluation asr_artifacts/iv-hi-pilot/tiny.pt --labels asr_artifacts/iv-hi-pilot/labels.jsonl --verify-cache
+```
+
+Staging converted 452 clips to mono PCM16 at 16 kHz. The importer excluded
+19 script flags, nine full-scale recordings and 86 clips outside the
+1–20 second range or without sufficient CTC steps. It checked audio hashes
+and assigned speaker hashes beginning with 0 or 1 to local validation.
+The official validation split stays unused. The builder rejects duplicate
+PCM and speaker overlap. The two groups also shared no normalized transcripts.
+
+| Local split | Clips | Speakers | Duration |
+| --- | ---: | ---: | ---: |
+| Training | 294 | 67 | 35 min 27.019 s |
+| Validation | 44 | 14 | 5 min 47.368 s |
+
+The manifest SHA-256 is `7ae69c50cf949a5bfef5b21d5e719b9a8f8c6acab7eb49d7895488dccc7ef35a`.
+Seven retained clips also appeared in the earlier listening sample.
+Keep the original `review.jsonl`, audio and generated labels together with
+the local `v1` manifest and tokenizer.
+
+### Ten-hour Hindi corpus importer
+
+The larger importer reads the pinned IndicVoices Hindi training split directly.
+Use the same access and environment setup as the listening pilot. The command
+below starts a network download. Run it only when storage is available.
+
+```sh
+python -m scripts.indicvoices_corpus asr_artifacts/iv-hi-10h
+```
+
+The defaults target **10 hours of retained training speech** plus **30 minutes
+of validation speech**. Set `--train-seconds`, `--validation-seconds`,
+`--per-speaker` (default 10 clips) and `--scan` (default 50,000 rows) for
+smaller trials. Each split can exceed its target by one complete clip.
+The preflight checks for 3.19 GiB free with these defaults, including a
+2 GiB reserve. The importer checks again every 100 accepted clips.
+Parquet transfers and the Hugging Face cache may require more space.
+
+The source, consent evidence, PCM conversion, speaker hashing and alignment
+screening match the expanded pilot. The importer drops duplicate PCM and
+prevents normalized transcripts from crossing splits. It records source-level
+consent for the pinned stream and uses automated checks only. The output
+contains audio, labels, a summary and a versioned manifest and tokenizer.
+The output directory appears only after both targets and validation succeed.
+An interrupted run restarts from the beginning. To inspect labels by ear,
+run `python -m scripts.listening_review asr_artifacts/iv-hi-10h/labels.jsonl`.
+
+The full import is pending. An offline test replayed existing Hindi WAVs
+through a simulated input stream and loaded 150 training and 23 validation
+clips. The fixture reused pseudonyms as input IDs, so those test splits
+are temporary and must not be combined with the pilot.
 
 ## Common Voice Hindi 28 pilot
 
