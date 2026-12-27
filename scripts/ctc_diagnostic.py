@@ -52,8 +52,7 @@ def run(labels, output, updates):
             )
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         tokenizer = Tokenizer(state["characters"])
-        model = TinyCTC(tokenizer.size)
-        model.load_state_dict(state["model"])
+        model = TinyCTC.from_checkpoint(state)
         result["training"] = validate(
             model, data, tokenizer, state["mean"], state["std"]
         )

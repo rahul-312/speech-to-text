@@ -21,6 +21,7 @@ if importlib.util.find_spec("torch"):
     from .tokenizer import Tokenizer
     from .training import (
         Recordings,
+        augmentation_stage,
         batch_loss,
         collate,
         initialize_from,
@@ -28,8 +29,10 @@ if importlib.util.find_spec("torch"):
         prepare,
         read_features,
         reviewed,
+        save_checkpoint,
         tones,
         train,
+        training_device,
         validation_key,
     )
 
@@ -38,6 +41,162 @@ if importlib.util.find_spec("torch"):
     importlib.util.find_spec("torch"), "Optional CPU training environment"
 )
 class TrainingTests(unittest.TestCase):
+    def test_live_continuation_selection(self):
+        from scripts.hindi_v4_continue import compare
+
+        def scored(words, chars, collapsed=False):
+            return {
+                "collapsed": collapsed,
+                "epoch": 7,
+                "metrics": {
+                    "hi": {
+                        "words": 100,
+                        "characters": 100,
+                        "word_errors": words,
+                        "character_errors": chars,
+                    }
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            best = folder / "latest.best.pt"
+            final = folder / "latest.pt"
+            best.touch()
+            final.touch()
+            args = (folder, folder / "base.pt", folder, {"30m": None, "2h": None}, None)
+            for first, second, expected in [
+                (scored(94, 65), scored(95, 61), best),
+                (scored(95, 65), scored(95, 61), final),
+                (scored(90, 54, True), scored(95, 61), final),
+                (scored(99, 60), scored(98, 74), None),
+            ]:
+                with (
+                    patch(
+                        "scripts.hindi_v4_continue.replay",
+                        side_effect=[scored(98, 74), first, second],
+                    ),
+                    patch("builtins.print"),
+                ):
+                    if expected:
+                        self.assertEqual(compare(*args)[0], expected)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "paused"):
+                            compare(*args)
+
+    def test_live_continuation_export_and_resume(self):
+        from scripts.hindi_v4_continue import continue_training, load, replay
+
+        def scores(errors):
+            return {
+                "hi": {
+                    "words": 10,
+                    "word_errors": errors,
+                    "wer": errors / 10,
+                    "cer": errors / 10,
+                    "characters": 10,
+                    "character_errors": errors,
+                    "exact": 0,
+                    "clips": 1,
+                    "empty_predictions": 0,
+                }
+            }
+
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            root = Path(tmp)
+            source = root / "parent.pt"
+            folder = root / "new"
+            x, text = next(tones())
+            train_rows = [
+                {"language": "hi", "normalized": text, "pcm_sha256": str(i)}
+                for i in range(4)
+            ]
+            data = Recordings(root, train_rows)
+            held = Recordings(root, [{**train_rows[0], "pcm_sha256": "validation"}])
+            with patch("speech_engine.training.read_features", return_value=x):
+                train(data, source, epochs=1, lr_scale=0.25)
+                with patch(
+                    "scripts.hindi_v4_continue.replay_validation",
+                    return_value=scores(8),
+                ) as decoder:
+                    for _ in range(2):
+                        reference = replay(source, data, held, root / "cache.json")
+                    self.assertEqual(decoder.call_count, 1)
+                args = (folder, data, held, source, reference)
+                options = {
+                    "epochs": 6,
+                    "patience": 2,
+                    "device": "cpu",
+                    "preset": "tiny",
+                }
+                with patch(
+                    "speech_engine.live.replay_validation",
+                    side_effect=[scores(6), InterruptedError(), scores(7), scores(8)],
+                ):
+                    with self.assertRaises(InterruptedError):
+                        continue_training(*args, **options)
+                    output = continue_training(*args, **options)
+                    self.assertEqual(load(folder / "latest.pt")["epoch"], 3)
+                    self.assertEqual(load(output)["epoch"], 1)
+                    self.assertNotIn("optimizer", load(output))
+                    self.assertEqual(continue_training(*args, **options), output)
+                    held.rows[0]["normalized"] = "changed"
+                    with self.assertRaisesRegex(ValueError, "validation changed"):
+                        continue_training(*args, **options)
+
+    def test_retained_normalization_and_learning_rate_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "seed.pt"
+            target = Path(tmp) / "target.pt"
+            data = list(tones())
+            train(data, source, epochs=1)
+            changed = [(x + 2, t) for x, t in data]
+            result = train(
+                changed,
+                target,
+                epochs=1,
+                initialize=source,
+                retain_stats=True,
+                lr_scale=0.25,
+            )
+            self.assertAlmostEqual(result["lr"], 0.0005)
+            original = torch.load(source, weights_only=True)
+            saved = torch.load(target, weights_only=True)
+            for key in ("mean", "std"):
+                torch.testing.assert_close(original[key], saved[key])
+            with self.assertRaisesRegex(ValueError, "normalization"):
+                train(changed, target, epochs=1, resume=True, lr_scale=0.25)
+            with self.assertRaisesRegex(ValueError, "learning rate"):
+                train(changed, target, epochs=1, resume=True, retain_stats=True)
+            resumed = train(
+                changed, target, epochs=1, resume=True, retain_stats=True, lr_scale=0.25
+            )
+            self.assertEqual(resumed["steps"], 2)
+
+    def test_v4_curriculum_and_collapse(self):
+        from scripts.hindi_v4 import curriculum, monitor_for
+
+        rows = [
+            {"speaker": str(i % 80), "duration_s": 6, "pcm_sha256": str(i)}
+            for i in range(6000)
+        ]
+        groups = curriculum(Recordings(Path("."), rows))
+        self.assertEqual(
+            [len(d) for d in groups.values()], [4, 32, 128, 300, 1200, 6000]
+        )
+        self.assertEqual(len({r["speaker"] for r in groups["32"].rows}), 32)
+        for group in groups.values():
+            self.assertEqual(group.rows[:4], rows[:4])
+        check = monitor_for(groups["32"])
+        metrics = {"hi": {"blank_fraction": 0.999, "cer": 1.0}}
+        state = {}
+        with patch("scripts.hindi_v4.validate", return_value=metrics):
+            for epoch in range(1, 4):
+                state = check(epoch, None, None, None, None, metrics, state)
+                self.assertEqual(state["stop"], epoch == 3)
+            metrics["hi"]["cer"] = 0.40
+            self.assertFalse(check(4, None, None, None, None, metrics, state)["stop"])
+
     def setUp(self):
         self.addCleanup(torch.set_num_threads, torch.get_num_threads())
         torch.set_num_threads(1)
@@ -50,6 +209,90 @@ class TrainingTests(unittest.TestCase):
         x[:, 99:] += 50
         torch.testing.assert_close(y[:, :25], model(x)[:, :25])
         torch.testing.assert_close(y[:, :25], model(x[:, :99]), atol=1e-5, rtol=1e-5)
+
+    def test_device_selection(self):
+        with patch("torch.cuda.is_available", return_value=False):
+            self.assertEqual(
+                training_device("auto", None), (torch.device("cpu"), False)
+            )
+            with self.assertRaisesRegex(ValueError, "CUDA unavailable"):
+                training_device("cuda", None)
+            with self.assertRaisesRegex(ValueError, "requires CUDA"):
+                training_device("cpu", True)
+        with patch("torch.cuda.is_available", return_value=True):
+            self.assertEqual(
+                training_device("auto", None), (torch.device("cuda"), True)
+            )
+            self.assertEqual(
+                training_device("cuda", False), (torch.device("cuda"), False)
+            )
+
+    def test_interrupted_dropout_resume_matches_cpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "resume.pt"
+            reference = Path(tmp) / "full.pt"
+            data = list(tones())
+            options = {
+                "device": "cpu",
+                "batch_size": 1,
+                "epochs": 2,
+                "dropout": 0.2,
+                "decay_steps": 5,
+            }
+
+            def interrupt(dest, state):
+                save_checkpoint(dest, state)
+                if state["batch_offset"]:
+                    raise InterruptedError
+
+            with (
+                patch("speech_engine.training.save_checkpoint", side_effect=interrupt),
+                self.assertRaises(InterruptedError),
+            ):
+                train(data, path, save_every=1, **options)
+            partial = torch.load(path, weights_only=True)
+            self.assertEqual(
+                (partial["epoch"], partial["batch_offset"], partial["step"]), (0, 1, 1)
+            )
+            with self.assertRaisesRegex(ValueError, "dropout"):
+                train(data, path, resume=True, epochs=1, batch_size=1, dropout=0.4)
+            with self.assertRaisesRegex(ValueError, "model size"):
+                train(data, path, resume=True, epochs=1, batch_size=1, preset="small")
+            resumed = train(
+                data, path, resume=True, device="cpu", epochs=2, batch_size=1
+            )
+            self.assertEqual(resumed, train(data, reference, **options))
+            torch.testing.assert_close(
+                torch.load(path, weights_only=True)["model"],
+                torch.load(reference, weights_only=True)["model"],
+                atol=0,
+                rtol=0,
+            )
+
+    def test_small_checkpoint_in_live_and_cached_evaluation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "small.pt"
+            result = train(list(tones()), path, epochs=1, preset="small", device="cpu")
+            self.assertEqual(result["architecture"]["width"], 128)
+            self.assertEqual(len(LiveDecoder(path).model.blocks), 6)
+            self.assertEqual(
+                evaluate(path, verify_cache=True)["cache_parity"]["clips"], 2
+            )
+
+    def test_cuda_training_and_cpu_reload(self):
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cuda.pt"
+            result = train(list(tones()), path, device="cuda", epochs=6, amp=True)
+            self.assertTrue(result["amp"])
+            self.assertGreater(result["peak_allocated_mib"], 0)
+            self.assertGreater(result["steps"], 0)
+            self.assertTrue(
+                torch.load(path, map_location="cpu", weights_only=True)["scaler"]
+            )
+            train(list(tones()), path, device="cpu", epochs=1, resume=True)
+            self.assertEqual(LiveDecoder(path).model.head.weight.device.type, "cpu")
 
     def test_beam_preserves_repeats_and_script_switches_across_chunks(self):
         tok = Tokenizer.fit(["कल call"])
@@ -288,6 +531,94 @@ class TrainingTests(unittest.TestCase):
                 rtol=0,
             )
 
+    def test_warmup_and_unusable_validation(self):
+        self.assertAlmostEqual(learning_rate(0, 10, 4), 0.0005)
+        self.assertAlmostEqual(learning_rate(4, 10, 4), 0.002)
+        self.assertAlmostEqual(learning_rate(10, 10, 4), 0.0002)
+        empty = {
+            "hi": {"words": 1, "word_errors": 1, "characters": 3, "character_errors": 3}
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("speech_engine.training.validate", return_value=empty),
+        ):
+            path = Path(tmp) / "trial.pt"
+            data = list(tones())
+            held = Recordings(
+                Path(tmp),
+                [{"language": "hi", "normalized": "abc", "pcm_sha256": "test"}],
+            )
+            result = train(
+                data,
+                path,
+                epochs=1,
+                validation=held,
+                warmup_steps=4,
+                initial_blank_bias=-2,
+            )
+            self.assertNotIn("best_epoch", result)
+            self.assertFalse(path.with_suffix(".best.pt").exists())
+            resumed = train(data, path, epochs=1, validation=held, resume=True)
+            self.assertAlmostEqual(resumed["lr"], 0.001)
+            with self.assertRaisesRegex(ValueError, "warmup"):
+                train(
+                    data, path, epochs=1, validation=held, resume=True, warmup_steps=2
+                )
+
+    def test_live_ranking_and_early_stop_survive_resume(self):
+        def metrics(errors):
+            return {
+                "hi": {
+                    "words": 10,
+                    "word_errors": errors,
+                    "characters": 20,
+                    "character_errors": errors,
+                }
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "latest.pt"
+            features, text = next(tones())
+            rows = [{"normalized": text, "language": "hi", "pcm_sha256": "train"}]
+            data = Recordings(path.parent, rows)
+            held = Recordings(path.parent, [{**rows[0], "pcm_sha256": "held"}])
+            reports = []
+            options = {
+                "validation": held,
+                "live_validation": True,
+                "gradual": True,
+                "augment": True,
+                "patience": 2,
+                "report": reports.append,
+            }
+            with (
+                patch("speech_engine.training.read_features", return_value=features),
+                patch(
+                    "speech_engine.training.validate",
+                    side_effect=[metrics(i) for i in (4, 3, 2, 1)],
+                ),
+                patch(
+                    "speech_engine.live.replay_validation",
+                    side_effect=[metrics(i) for i in (5, 2, 3, 3)],
+                ),
+            ):
+                train(data, path, epochs=3, **options)
+                with self.assertRaisesRegex(ValueError, "Incompatible"):
+                    train(data, path, epochs=1, resume=True, validation=held)
+                result = train(data, path, epochs=6, resume=True, **options)
+            self.assertTrue(result["early_stop"])
+            self.assertEqual(result["epoch"], 4)
+            self.assertEqual(result["best_epoch"], 2)
+            self.assertEqual(result["greedy"], metrics(1))
+            self.assertEqual(result["validation"], metrics(3))
+            best = torch.load(path.with_suffix(".best.pt"), weights_only=True)
+            self.assertEqual(best["live_metrics"], metrics(2))
+            self.assertEqual(
+                [r["augmentation"] for r in reports], ["clean", "clean", "mask", "mask"]
+            )
+            self.assertEqual(augmentation_stage(6, True), "mask+speed")
+            self.assertEqual(augmentation_stage(1, False), "mask+speed")
+
     def test_best_checkpoint_survives_regression_and_resume(self):
         def metrics(words, chars):
             return {
@@ -327,7 +658,10 @@ class TrainingTests(unittest.TestCase):
             held = Recordings(
                 Path(tmp), [{"language": "hi", "normalized": "a", "pcm_sha256": "test"}]
             )
-            train(data, path, epochs=3, validation=held)
+            train(data, path, epochs=2, validation=held)
+            # Simulate interruption after latest was written but before best.
+            best.rename(Path(tmp) / "unavailable.pt")
+            train(data, path, epochs=1, validation=held, resume=True)
             self.assertEqual(torch.load(best, weights_only=True)["epoch"], 2)
             self.assertEqual(torch.load(path, weights_only=True)["epoch"], 3)
             train(data, path, epochs=1, validation=held, resume=True)
@@ -368,8 +702,12 @@ class TrainingTests(unittest.TestCase):
                 epochs=2,
                 batch_size=3,
                 report=reports.append,
+                probe_every=2,
                 validation=Recordings(data.root, selected),
             )
+            self.assertNotIn("training", reports[0])
+            self.assertIn("last_grad_norm", reports[1])
+            self.assertTrue(0 <= reports[1]["training"]["en"]["blank_fraction"] <= 1)
             self.assertEqual([r["steps"] for r in reports], [3, 6])
             for report in reports:
                 metrics = report["validation"]["en"]

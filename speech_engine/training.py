@@ -1,4 +1,4 @@
-"""Train a tiny CPU Conformer on reviewed speech or generated tones."""
+"""Train a streaming Conformer on CPU or CUDA with reviewed speech or tones."""
 
 import argparse
 import hashlib
@@ -20,7 +20,7 @@ from .audio import FeatureStream
 from .augmentation import change_speed, mask_features
 from .config import RATE, SAMPLES_PER_CHUNK
 from .data import read_labels
-from .model import TinyCTC, greedy_ids
+from .model import PRESETS, TinyCTC, greedy_ids, model_config
 from .tokenizer import Tokenizer
 
 
@@ -91,7 +91,7 @@ def reviewed(labels, *, evaluation_rows=None, split="validation"):
     return Recordings(labels.resolve().parent, rows)
 
 
-def prepare(examples):
+def prepare(examples, progress=None):
     """Merge per-clip moments, weighting each unpadded frame equally."""
     count = 0
     mean = m2 = 0
@@ -102,6 +102,8 @@ def prepare(examples):
         if required_steps(text) > TinyCTC.output_lengths(len(x)):
             raise ValueError("Insufficient CTC steps for transcript")
         texts.append(text)
+        if progress:
+            progress(len(texts), len(examples))
         variance, center = torch.var_mean(x.double(), dim=0, correction=0)
         delta = center - mean
         total = count + len(x)
@@ -128,11 +130,29 @@ def collate(examples, tokenizer, mean, std, rng=None):
     )
 
 
-def batch_loss(model, batch):
+def training_device(requested, amp):
+    if requested not in ("auto", "cpu", "cuda"):
+        raise ValueError("Expected auto, cpu or cuda")
+    if requested == "auto":
+        requested = "cuda" if torch.cuda.is_available() else "cpu"
+    if requested == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA unavailable. Enable a GPU runtime or use --device cpu.")
+    if amp and requested != "cuda":
+        raise ValueError("Mixed precision requires CUDA")
+    return torch.device(requested), requested == "cuda" and amp is not False
+
+
+def batch_loss(model, batch, amp=False):
     frames, lengths, targets, target_lengths = batch
-    logits = model(frames, lengths).transpose(0, 1)
+    device = model.head.weight.device
+    with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+        logits = model(frames.to(device), lengths.to(device)).transpose(0, 1)
+    # Keep CTC and log probabilities in float32, length vectors on the CPU.
     return F.ctc_loss(
-        logits.log_softmax(-1), targets, model.output_lengths(lengths), target_lengths
+        logits.float().log_softmax(-1),
+        targets.to(device),
+        model.output_lengths(lengths),
+        target_lengths,
     )
 
 
@@ -145,24 +165,41 @@ def save_checkpoint(checkpoint, state):
 
 
 @torch.inference_mode()
-def validate(model, validation, tokenizer, mean, std):
+def validate(model, validation, tokenizer, mean, std, *, show=0):
     from .evaluation import score
 
     model.eval()
+    frames = {}
 
     def predictions():
-        for row, (x, text) in zip(validation.rows, validation, strict=True):
-            ids = greedy_ids(model(((x - mean) / std)[None])[0])
-            yield row["language"], text, tokenizer.decode(ids, errors="replace")
+        for i, (row, (x, text)) in enumerate(
+            zip(validation.rows, validation, strict=True)
+        ):
+            logits = model(((x - mean) / std)[None].to(model.head.weight.device))[0]
+            counts = frames.setdefault(row["language"], [0, 0, 0.0])
+            counts[0] += int((logits.argmax(-1) == 0).sum())
+            counts[1] += len(logits)
+            counts[2] += float(logits.float().softmax(-1)[:, 0].sum())
+            ids = greedy_ids(logits)
+            prediction = tokenizer.decode(ids, errors="replace")
+            if i < show:
+                print("Reference", repr(text), "\nPrediction", repr(prediction))
+            yield row["language"], text, prediction
 
-    return score(predictions())
+    metrics = score(predictions())
+    for lang, (blank, total, mass) in frames.items():
+        metrics[lang]["blank_fraction"] = blank / total
+        metrics[lang]["blank_probability"] = mass / total
+    return metrics
 
 
-def learning_rate(step, decay_steps):
+def learning_rate(step, decay_steps, warmup_steps=0):
     """Cosine decay from 0.002 to 0.0002, then hold the floor."""
+    if step < warmup_steps:
+        return 0.002 * (step + 1) / warmup_steps
     if not decay_steps:
         return 0.002
-    progress = min(step / decay_steps, 1.0)
+    progress = min((step - warmup_steps) / (decay_steps - warmup_steps), 1.0)
     return 0.0002 + 0.0009 * (1 + math.cos(math.pi * progress))
 
 
@@ -173,6 +210,15 @@ def validation_key(metrics):
         / sum(m[f"{unit}s"] for m in metrics.values())
         for unit in ("word", "character")
     )
+
+
+def augmentation_stage(epoch, gradual):
+    """Start clean, then add masking, then speed perturbation too."""
+    if gradual and epoch <= 2:
+        return "clean"
+    if gradual and epoch <= 5:
+        return "mask"
+    return "mask+speed"
 
 
 def initialize_from(model, tokenizer, path):
@@ -189,6 +235,7 @@ def initialize_from(model, tokenizer, path):
             target[tokenizer.encode(char)[0]] = weights[key][previous.encode(char)[0]]
         weights[key] = target
     model.load_state_dict(weights)
+    return source
 
 
 def train(
@@ -204,7 +251,29 @@ def train(
     decay_steps=None,
     augment=None,
     initialize=None,
+    device="auto",
+    amp=None,
+    preset=None,
+    dropout=None,
+    save_every=0,
+    warmup_steps=None,
+    initial_blank_bias=None,
+    probe_every=0,
+    gradual=False,
+    live_validation=False,
+    patience=0,
+    progress=None,
+    lr_scale=1.0,
+    retain_stats=False,
+    monitor=None,
 ):
+    device, amp = training_device(device, amp)
+    if not math.isfinite(lr_scale) or lr_scale <= 0:
+        raise ValueError("Expected positive finite learning rate scale")
+    if probe_every < 0 or (probe_every and not isinstance(examples, Recordings)):
+        raise ValueError("Training probes require recordings and a positive interval")
+    if save_every < 0 or (save_every and epochs is None):
+        raise ValueError("Use a positive --save-every with --epochs")
     if initialize and resume:
         raise ValueError("Choose initialization or resume")
     legacy = epochs is None
@@ -225,6 +294,10 @@ def train(
         raise FileExistsError(checkpoint)
     best_path = checkpoint.with_name(checkpoint.stem + ".best" + checkpoint.suffix)
     track = bool(validation) and not legacy
+    if patience < 0 or ((live_validation or patience) and not track):
+        raise ValueError("Live scoring and early stopping require epoch validation")
+    if live_validation and not isinstance(examples, Recordings):
+        raise ValueError("Live scoring requires recordings")
     validation_id = None
     best = best_epoch = None
     if track:
@@ -234,16 +307,44 @@ def train(
         validation_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         if best_path.exists() and not resume:
             raise FileExistsError(best_path)
-    tokenizer, mean, std, fingerprint = prepare(examples)
+    state = (
+        torch.load(checkpoint, map_location="cpu", weights_only=True) if resume else {}
+    )
+    saved_config = state.get("architecture", PRESETS["tiny"]) if resume else None
+    architecture = model_config(preset, dropout, saved_config)
+    tokenizer, mean, std, fingerprint = prepare(
+        examples, partial(progress, 0, "features") if progress else None
+    )
     torch.manual_seed(42)
-    model = TinyCTC(tokenizer.size)
+    model = TinyCTC(tokenizer.size, **architecture)
+    if initial_blank_bias is not None:
+        if initialize or resume or not math.isfinite(initial_blank_bias):
+            raise ValueError("Use a finite blank bias only on fresh models")
+        with torch.no_grad():
+            model.head.bias[0] = initial_blank_bias
     if initialize:
-        initialize_from(model, tokenizer, initialize)
+        source = initialize_from(model, tokenizer, initialize)
+        if retain_stats:
+            mean, std = source["mean"], source["std"]
+        del source
+    elif retain_stats and not resume:
+        raise ValueError("Retaining normalization requires an initial checkpoint")
+    model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
+    scaler = torch.amp.GradScaler("cuda", enabled=amp)
     start = step = 0
     schedule = None if legacy else batch_size
     if resume:
-        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        if state.get("retain_stats", False) != retain_stats:
+            raise ValueError("Incompatible normalization setting")
+        if state.get("lr_scale", 1.0) != lr_scale:
+            raise ValueError("Incompatible learning rate scale")
+        if (
+            state.get("live_validation", False) != live_validation
+            or state.get("gradual", False) != gradual
+            or state.get("patience", 0) != patience
+        ):
+            raise ValueError("Incompatible validation, augmentation or patience")
         if (
             state["version"] != 1
             or state["batch"] != fingerprint
@@ -253,6 +354,8 @@ def train(
             raise ValueError("Incompatible checkpoint, training data or batch size")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
+        if amp and state.get("scaler"):
+            scaler.load_state_dict(state["scaler"])
         mean, std = state["mean"], state["std"]
         step = state["step"]
         start = state.get("epoch", step)
@@ -266,33 +369,104 @@ def train(
                 raise ValueError("Incompatible learning rate schedule")
             decay_steps = state["decay_steps"]
         best, best_epoch = state.get("best"), state.get("best_epoch")
+        # Latest is committed first. If the worker stopped before writing
+        # the matching best file, the latest state can reconstruct it.
+        recover_best = best_epoch == start and not state.get("batch_offset", 0)
         if track and best_path.exists():
             saved = torch.load(best_path, map_location="cpu", weights_only=True)
             if (
-                any(
+                saved.get("architecture", PRESETS["tiny"]) != architecture
+                or any(
                     saved.get(k) != state.get(k)
-                    for k in (
-                        "batch",
-                        "batch_size",
-                        "validation_id",
-                        "decay_steps",
-                        "best",
-                        "best_epoch",
-                    )
+                    for k in ("batch", "batch_size", "validation_id", "decay_steps")
                 )
+                or saved.get("live_validation", False) != live_validation
+                or saved.get("gradual", False) != gradual
                 or saved.get("augment", False) != augment
-                or saved["epoch"] != best_epoch
             ):
                 raise ValueError("Incompatible best checkpoint")
+            if recover_best and saved["epoch"] < start:
+                save_checkpoint(best_path, state)
+            elif saved["epoch"] != best_epoch or saved.get("best") != best:
+                raise ValueError("Incompatible best checkpoint")
+            del saved
+        elif recover_best:
+            save_checkpoint(best_path, state)
         elif best is not None:
             raise FileNotFoundError(best_path)
 
+    if gradual and not augment:
+        raise ValueError("Gradual augmentation requires augment=True")
     if augment and (legacy or not isinstance(examples, Recordings)):
         raise ValueError("Augmentation requires reviewed labels and --epochs")
+
+    saved_warmup = state.get("warmup_steps", 0)
+    if warmup_steps is None:
+        warmup_steps = saved_warmup
+    if resume and saved_warmup != warmup_steps:
+        raise ValueError("Incompatible warmup")
+    if warmup_steps < 0 or (decay_steps and warmup_steps >= decay_steps):
+        raise ValueError("Warmup must be nonnegative and shorter than decay horizon")
+
+    if live_validation:
+        from .beam import fit_context
+        from .live import replay_validation
+
+        contexts = fit_context(r["normalized"] for r in examples.rows)
+    stale = state.get("stale_epochs", 0)
+    diagnostics = state.get("diagnostics", {})
+    if diagnostics.get("stop"):
+        raise ValueError("Diagnostic stop already reached")
+    if patience and stale >= patience:
+        raise ValueError("Early stopping already reached")
+
+    def snapshot(completed, offset=0, running_loss=0.0):
+        return {
+            "version": 1,
+            "step": step,
+            "epoch": completed,
+            "batch_offset": offset,
+            "running_loss": running_loss,
+            "skipped_updates": skipped if offset else 0,
+            "batch_size": schedule,
+            "batch": fingerprint,
+            "architecture": architecture,
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scaler": scaler.state_dict(),
+            "characters": tokenizer.characters,
+            "mean": mean,
+            "std": std,
+            "decay_steps": decay_steps,
+            "warmup_steps": warmup_steps,
+            "lr_scale": lr_scale,
+            "retain_stats": retain_stats,
+            "diagnostics": diagnostics,
+            "augment": bool(augment),
+            "gradual": gradual,
+            "live_validation": live_validation,
+            "patience": patience,
+            "stale_epochs": stale,
+            "validation_id": validation_id,
+            "best": best,
+            "best_epoch": best_epoch,
+        }
+
+    offset = state.get("batch_offset", 0)
+    total = state.get("running_loss", 0.0)
+    skipped = state.get("skipped_updates", 0)
+    del state
     for epoch in range(start + 1, start + epochs + 1):
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
         # Seed augmentation separately so it never changes the shuffle order.
-        rng = np.random.default_rng(42 + epoch) if augment else None
-        data = Recordings(examples.root, examples.rows, rng) if augment else examples
+        stage = augmentation_stage(epoch, gradual) if augment else "clean"
+        rng = np.random.default_rng(42 + epoch) if stage != "clean" else None
+        data = (
+            Recordings(examples.root, examples.rows, rng)
+            if stage == "mask+speed"
+            else examples
+        )
         loader = DataLoader(
             data,
             batch_size=batch_size,
@@ -304,74 +478,130 @@ def train(
         )
         model.train()
         optimizer.zero_grad()
-        total = 0.0
         for i, batch in enumerate(loader, 1):
-            loss = batch_loss(model, batch)
-            total += loss.item() * len(batch[0])
+            # Replay the input pipeline to advance augmentation and shuffle state.
+            if i <= offset:
+                continue
+            if architecture["dropout"]:
+                torch.manual_seed(42 + (epoch - 1) * len(loader) + i)
+            loss = batch_loss(model, batch, amp)
+            value = loss.item()
+            if not math.isfinite(value):
+                raise FloatingPointError(
+                    "Non-finite CTC loss. Retry in full precision."
+                )
+            total += value * len(batch[0])
             # Legacy --steps accumulates a single update over the entire set.
-            (loss / len(examples) if legacy else loss).backward()
+            scaler.scale(loss / len(examples) if legacy else loss).backward()
             if legacy and i != len(loader):
                 continue
-            torch.nn.utils.clip_grad_norm_(
-                model.parameters(), 5, error_if_nonfinite=True
+            scaler.unscale_(optimizer)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                model.parameters(), 5, error_if_nonfinite=not amp
             )
-            lr = learning_rate(step, decay_steps)
+            lr = lr_scale * learning_rate(step, decay_steps, warmup_steps)
             optimizer.param_groups[0]["lr"] = lr
-            optimizer.step()
+            scale = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
             optimizer.zero_grad()
-            step += 1
+            if scaler.get_scale() < scale:
+                skipped += 1
+            else:
+                step += 1
+            if save_every and i % save_every == 0 and i < len(loader):
+                save_checkpoint(checkpoint, snapshot(epoch - 1, i, total))
+            if progress:
+                progress(
+                    epoch,
+                    "train",
+                    i,
+                    len(loader),
+                    total / min(i * batch_size, len(data)),
+                )
         if legacy and epoch != start + epochs:
+            total = 0.0
             continue
         metrics = (
             validate(model, validation, tokenizer, mean, std) if validation else None
         )
+        greedy = metrics
+        if live_validation:
+            with tempfile.TemporaryDirectory() as tmp:
+                candidate = Path(tmp) / "live.pt"
+                payload = snapshot(epoch)
+                payload.pop("optimizer")
+                payload["contexts"] = contexts
+                save_checkpoint(candidate, payload)
+                metrics = replay_validation(
+                    candidate,
+                    validation.root,
+                    validation.rows,
+                    partial(progress, epoch, "live") if progress else None,
+                )
         improved = False
         if track:
             key = validation_key(metrics)
-            if best is None or key < best:
+            if step and key[1] < 1 and (best is None or key < best):
                 best, best_epoch = key, epoch
                 improved = True
-        state = {
-            "version": 1,
-            "step": step,
-            "epoch": epoch,
-            "batch_size": schedule,
-            "batch": fingerprint,
-            "model": model.state_dict(),
-            "optimizer": optimizer.state_dict(),
-            "characters": tokenizer.characters,
-            "mean": mean,
-            "std": std,
-            "decay_steps": decay_steps,
-            "augment": bool(augment),
-            "validation_id": validation_id,
-            "best": best,
-            "best_epoch": best_epoch,
-        }
+            stale = 0 if improved else stale + 1
+        if monitor:
+            diagnostics = monitor(
+                epoch, model, tokenizer, mean, std, metrics, diagnostics
+            )
+        state = snapshot(epoch)
+        if live_validation:
+            state["live_metrics"] = metrics
+        save_checkpoint(checkpoint, state)
         if improved:
             save_checkpoint(best_path, state)
-        save_checkpoint(checkpoint, state)
         result = {
             "epoch": epoch,
             "steps": step,
             "examples": len(examples),
             "loss": total / len(examples),
             "lr": lr,
+            "device": device.type,
+            "amp": amp,
+            "skipped_updates": skipped,
+            "augmentation": stage,
+            "stale_epochs": stale,
+            "early_stop": bool(patience and stale >= patience),
+            "architecture": architecture,
+            "parameters": sum(p.numel() for p in model.parameters()),
         }
+        if device.type == "cuda":
+            result["peak_allocated_mib"] = (
+                torch.cuda.max_memory_allocated(device) / 2**20
+            )
+            result["peak_reserved_mib"] = torch.cuda.max_memory_reserved(device) / 2**20
         if metrics:
             result["validation"] = metrics
-        if track:
+        if diagnostics:
+            result["diagnostics"] = diagnostics
+        if live_validation:
+            result["greedy"] = greedy
+        if probe_every and epoch % probe_every == 0:
+            result["training"] = validate(model, examples, tokenizer, mean, std)
+            result["last_grad_norm"] = float(grad_norm)
+        if track and best is not None:
             result.update(best_epoch=best_epoch, best_wer=best[0], best_cer=best[1])
         if legacy or not isinstance(examples, Recordings):
             model.eval()
             with torch.inference_mode():
                 result["exact"] = sum(
-                    greedy_ids(model(((x - mean) / std)[None])[0])
+                    greedy_ids(model(((x - mean) / std)[None].to(device))[0])
                     == tokenizer.encode(text)
                     for x, text in examples
                 )
         if report:
             report(result)
+        if result["early_stop"] or diagnostics.get("stop"):
+            break
+        total = 0.0
+        offset = 0
+        skipped = 0
     return result
 
 
@@ -388,6 +618,19 @@ if __name__ == "__main__":
         "--batch-size", type=int, help="Clips per update with --epochs (default 4)"
     )
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument(
+        "--amp",
+        action=argparse.BooleanOptionalAction,
+        help="CUDA FP16 autocast and loss scaling (default on CUDA)",
+    )
+    parser.add_argument("--preset", choices=PRESETS, help="Model size (default tiny)")
+    parser.add_argument(
+        "--dropout", type=float, help="Override residual dropout probability"
+    )
+    parser.add_argument(
+        "--save-every", type=int, default=0, help="Also checkpoint every N minibatches"
+    )
     parser.add_argument(
         "--initialize",
         type=Path,
@@ -421,5 +664,10 @@ if __name__ == "__main__":
         decay_steps=args.decay_steps,
         augment=args.augment,
         initialize=args.initialize,
+        device=args.device,
+        amp=args.amp,
+        preset=args.preset,
+        dropout=args.dropout,
+        save_every=args.save_every,
         report=lambda result: print(json.dumps(result), flush=True),
     )
