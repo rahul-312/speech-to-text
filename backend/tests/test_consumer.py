@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import wave
 
 import pytest
@@ -95,6 +96,15 @@ async def test_happy_path_saves_finals_and_trailing_interim(engine):
     assert admission.active == 0
 
 
+def test_hindi_checkpoint_is_optional_and_language_specific(settings):
+    settings.ASR_CHECKPOINT = "mixed.pt"
+    assert transcriber.checkpoint_for("hi") == "mixed.pt"
+    settings.ASR_HINDI_CHECKPOINT = "hindi.pt"
+    assert transcriber.checkpoint_for("hi") == "hindi.pt"
+    assert transcriber.checkpoint_for("auto") == "mixed.pt"
+    assert transcriber.checkpoint_for("en") == "mixed.pt"
+
+
 async def test_disabled_engine_creates_no_recording(settings):
     ws = await start()
     assert (await ws.receive_json_from())["code"] == "unavailable"
@@ -104,15 +114,26 @@ async def test_disabled_engine_creates_no_recording(settings):
     assert admission.active == 0
 
 
-async def test_local_model_replay_and_history(settings):
-    root = settings.PROJECT_DIR / "asr_artifacts" / "mixed"
-    bundle = root / "recognizer.pt"
-    if not bundle.exists():
-        pytest.skip("Optional local mixed-language checkpoint")
-    settings.ASR_CHECKPOINT = str(bundle)
-    ws = await start(mode="transcribe")
+@pytest.mark.parametrize("language", ["auto", "hi"])
+async def test_local_model_replay_and_history(settings, language):
+    root = settings.PROJECT_DIR / "asr_artifacts"
+    if language == "hi":
+        bundle = root / "recognizer-epoch-8.pt"
+        labels = root / "iv-hi-pilot" / "diagnostic.jsonl"
+        if not bundle.exists() or not labels.exists():
+            pytest.skip("Optional Hindi checkpoint and recordings")
+        rows = map(json.loads, labels.read_bytes().splitlines())
+        audio_path = labels.parent / next(r["path"] for r in rows if r["split"] == "validation")
+        settings.ASR_HINDI_CHECKPOINT = str(bundle)
+    else:
+        bundle = root / "mixed" / "recognizer.pt"
+        if not bundle.exists():
+            pytest.skip("Optional local mixed-language checkpoint")
+        audio_path = root / "mixed" / "mixed-0.wav"
+        settings.ASR_CHECKPOINT = str(bundle)
+    ws = await start(mode="transcribe", language=language)
     ready = await until(ws, "ready")
-    with wave.open(str(root / "mixed-0.wav")) as wav:
+    with wave.open(str(audio_path)) as wav:
         while audio := wav.readframes(1600):
             await ws.send_to(bytes_data=audio)
     await ws.send_json_to({"type": "stop"})

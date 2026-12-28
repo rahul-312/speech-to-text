@@ -42,15 +42,21 @@ class LocalRecognizer:
             yield event
 
 
+def checkpoint_for(language):
+    if language == "hi" and settings.ASR_HINDI_CHECKPOINT:
+        return settings.ASR_HINDI_CHECKPOINT
+    return settings.ASR_CHECKPOINT
+
+
 def load_decoder(language="auto"):
     from speech_engine.live import LiveDecoder
 
-    return LiveDecoder(settings.PROJECT_DIR / settings.ASR_CHECKPOINT, language)
+    return LiveDecoder(settings.PROJECT_DIR / checkpoint_for(language), language)
 
 
 @asynccontextmanager
 async def open_transcriber(language="auto"):
-    if not settings.ASR_CHECKPOINT:
+    if not checkpoint_for(language):
         raise EngineUnavailable("Missing checkpoint")
     try:
         decoder = await asyncio.to_thread(load_decoder, language)

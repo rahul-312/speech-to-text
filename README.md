@@ -16,9 +16,12 @@ For local research, see [dataset preparation](docs/DATASET.md) and the
 [tiny Conformer training and cached inference check](docs/TINY_CTC.md).
 The training check uses generated tones by default and runs separately from the app.
 
-**Hindi training status · 27 December 2026.** The two-hour V4 checkpoint
-scored **61.75% character error and 94.95% word error** on 267 held-out clips.
-It produced no exact transcripts. The app still uses its existing local model.
+**Hindi training status · 28 December 2026.** The ten-hour V4 checkpoint
+scored **45.34% character error and 72.24% word error** on 267 held-out clips.
+To try it locally, put the downloaded bundle in `asr_artifacts/`, set
+`ASR_HINDI_CHECKPOINT=asr_artifacts/recognizer-epoch-8.pt` in `.env`,
+restart Django and choose **Hindi only**. English and Hinglish continue
+using `ASR_CHECKPOINT`. Clear the override to use that model for Hindi too.
 See [experiment results](#hindi-training-results) and
 [continue from two hours to ten](#continue-from-two-hours-to-ten).
 
@@ -109,8 +112,9 @@ The two decoders can give different results for the same weights.
 #### V4 results on the same 267 recordings
 
 Each row uses live replay on about 30 minutes of held-out Hindi speech
-containing 19,807 reference characters and 4,398 words. All four checkpoints
-scored **0/267 exact transcripts**. The same validation set has informed
+containing 19,807 reference characters and 4,398 words. The first four checkpoints
+scored **0/267 exact transcripts**. Epoch 8 of the ten-hour run scored **3/267**.
+The same validation set has informed
 development decisions, so these scores are development results.
 
 | Training stage | Clips | Speakers | Character edits | CER | Word edits | WER | Empty |
@@ -119,10 +123,28 @@ development decisions, so these scores are development results.
 | 128 clips | 128 | 128 | 14,865 | 75.05% | 4,477 | 101.80% | 0 |
 | 30 minutes | 243 | 243 | 14,662 | 74.02% | 4,325 | 98.34% | 0 |
 | **2 hours, epoch 10** | **1,014** | **783** | **12,231** | **61.75%** | **4,176** | **94.95%** | **1** |
+| **10 hours, epoch 8** | **5,457** | — | **8,980** | **45.34%** | **3,177** | **72.24%** | **0** |
 
-The two-hour model made 2,431 fewer character errors and 149 fewer word
-errors than the 30-minute model. Word recognition remains unreliable.
-These runs do not establish English, Hinglish or live microphone accuracy.
+The continuation selected two-hour epoch 10 and stopped at epoch 13 after
+five epochs without improving live WER. Epoch 13 had lower CER (40.97%)
+but slightly higher WER (72.37%). The exported bundle uses epoch 8.
+Compared with two hours, the ten-hour model made **999 fewer word errors**
+and **3,251 fewer character errors** on the same 267 clips. Word recognition
+remains unreliable.
+
+#### Local Hindi-only replay
+
+Both bundles used the app's **Hindi only** decoder on the same 44 validation
+clips from 14 speakers, with 4,002 reference characters and 878 words.
+
+| Bundle | Character edits | CER | Word edits | WER | Exact | Empty |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mixed model | 2,503 | 62.54% | 810 | 92.26% | 0/44 | 0 |
+| Hindi V4, epoch 8 | 1,658 | 41.43% | 584 | 66.51% | 0/44 | 0 |
+
+The Hindi override reduced word errors by 226. These clips may overlap the
+267-clip set. Neither comparison establishes English, Hinglish or live
+microphone accuracy.
 
 **Why V4 paused.** The two-hour run finished all ten epochs. Training loss
 fell from 3.3394 to 1.7862. Its final greedy scores were as follows.
@@ -138,7 +160,7 @@ on **both training groups**. Neither passed. The notebook paused before
 the 10-hour stage. We ran full live replay separately to obtain the final
 row above. Changing only `MAX_STAGE` to `"10h"` will still hit this check.
 On the 16-clip sample, epoch 7 had the lowest WER (95.46%) and epoch 10
-had the lowest CER (60.06%). Full live replay of epoch 7 is still pending.
+had the lowest CER (60.06%). Full live comparison selected epoch 10.
 
 #### What changed from V1 to V4
 
@@ -224,7 +246,7 @@ text and plays three clips with dense labels for listening review.
 | 128 clips | 25 | Passed |
 | 30 minutes | 15 | Passed |
 | 2 hours | 10 | Completed, progression paused |
-| 10 hours | Up to 30 in the continuation notebook | GPU run pending |
+| 10 hours | Up to 30 in the continuation notebook | Stopped at 13, exported epoch 8 |
 
 V4 writes to `MyDrive/local-asr-checkpoints/real-hi-v4/`. Each trial folder
 contains `settings.json`, `metrics.jsonl` and `latest.pt`. The trainer saves
@@ -684,13 +706,13 @@ including pauses, and 20 seconds without audio unless paused.
 ## Tests and checks
 
 The V4 speech engine check used the optional training and audio dependencies.
-The default environment skips tests that require those libraries. Backend
-and frontend results below are from earlier checks.
+The default environment skips tests that require those libraries. Frontend
+results below are from earlier checks.
 
 | Check | Result |
 | --- | --- |
 | Speech engine | 58 passed with optional dependencies, 1 CUDA test skipped on CPU |
-| Backend with SQLite | 68 passed with local replay fixture, 3 PostgreSQL-specific tests skipped |
+| Backend with SQLite | 70 passed with Hindi and mixed replay fixtures, 3 PostgreSQL-specific tests skipped |
 | Frontend | 44 passed |
 | Ruff, Oxlint, TypeScript and Vite production build | Passed |
 
@@ -778,8 +800,8 @@ and playback, unplug the mic and confirm the session releases the device.
 
 ## Next steps
 
-1. Run the [V4 continuation](#continue-from-two-hours-to-ten) in Colab and
-   record the selected two-hour epoch and ten-hour live validation results.
+1. Compare the Hindi override with the mixed model on independent microphone
+   recordings using known reference transcripts.
 2. Review labels by ear, compare [training-only augmentation](docs/TINY_CTC.md#training-only-augmentation)
    against a clean baseline, and test independent speakers and physical
    microphones before replacing the app model.

@@ -77,7 +77,7 @@ class Recognition:
             await self.emit(
                 "error",
                 code="unavailable",
-                message="Local model unavailable. Check ASR_CHECKPOINT and PyTorch.",
+                message="Local model unavailable. Check the configured checkpoint and PyTorch.",
             )
         except Exception as exc:
             log.exception("Transcription failed")
