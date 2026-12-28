@@ -9,3 +9,4 @@ os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL", "")
 from .settings import *  # noqa: E402, F403
 
 ASR_CHECKPOINT = ""
+ASR_HINDI_CHECKPOINT = ""

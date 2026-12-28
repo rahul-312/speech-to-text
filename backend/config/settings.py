@@ -101,6 +101,7 @@ MAX_API_BODY_BYTES = 1024 * 1024
 MAX_RECORDING_MS = 9 * 60 * 1000
 ENABLE_FEATURE_PREVIEW = os.getenv("ENABLE_FEATURE_PREVIEW", "1") == "1"
 ASR_CHECKPOINT = os.getenv("ASR_CHECKPOINT", "")
+ASR_HINDI_CHECKPOINT = os.getenv("ASR_HINDI_CHECKPOINT", "")
 
 
 def bounded_int(name, default, maximum):
