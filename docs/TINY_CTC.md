@@ -147,6 +147,14 @@ in the project `.env` and restart Django. Paths are relative to the project
 root unless absolute. The default Docker image excludes PyTorch and weights.
 The browser sends PCM to Django. No external recognition service is used.
 
+To use the ten-hour Hindi model, set
+`ASR_HINDI_CHECKPOINT=asr_artifacts/recognizer-epoch-8.pt` in the same
+file and restart Django. Only **Hindi only** uses this override. Leave it
+empty to use the mixed bundle for every language. If the override points to
+an unreadable file, Hindi sessions report an unavailable model.
+See the [local comparison](../README.md#local-hindi-only-replay) for both
+bundles on the same 44 clips. The results below describe the mixed bundle.
+
 To rebuild this diagnostic on Windows, start with the [Hindi pilot](DATASET.md#expanded-hindi-training-pilot)
 and its original ten-epoch checkpoint. Use fresh output paths. The first
 command needs the local David and Zira desktop voices in Windows PowerShell.
