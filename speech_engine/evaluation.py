@@ -91,9 +91,7 @@ def evaluate(checkpoint, labels=None, split="validation", *, verify_cache=False)
         or state["characters"] != tokenizer.characters
     ):
         raise ValueError("Checkpoint does not match training data")
-    model = TinyCTC(tokenizer.size)
-    model.load_state_dict(state["model"])
-    model.eval()
+    model = TinyCTC.from_checkpoint(state)
     parity = {"clips": 0, "max_abs_logit_error": 0.0}
 
     def predictions():

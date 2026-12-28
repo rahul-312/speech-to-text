@@ -1,4 +1,6 @@
-# CPU training check
+# Conformer training and evaluation
+
+## CPU training check
 
 Training runs separately from the application. Install the speech
 requirements in a training environment and add CPU PyTorch. The local check
@@ -14,6 +16,68 @@ python -m unittest discover -s speech_engine -t .
 
 The default batch uses two generated tone sequences in opposite orders,
 with arbitrary character labels. Exact matches check CTC wiring only.
+
+## GPU training
+
+Use a CUDA-enabled PyTorch installation on a GPU host. Keep the GPU
+runtime's PyTorch build when following the notebook instructions. The CPU
+installation above is for local checks. The trainer uses the
+`torch.amp.GradScaler` API.
+
+| Model preset | Width | Blocks | Residual dropout |
+| --- | ---: | ---: | ---: |
+| tiny (default) | 64 | 2 | 0 |
+| small | 128 | 6 | 0.1 |
+| medium | 256 | 8 | 0.1 |
+
+```sh
+python -m speech_engine.training asr_artifacts/gpu-check.pt --device cuda --preset tiny --epochs 8
+python -m speech_engine.training asr_artifacts/small.pt --labels asr_artifacts/pilot/labels.jsonl --device auto --preset small --dropout 0.1 --epochs 5 --batch-size 4 --augment --save-every 100
+python -m speech_engine.training asr_artifacts/small.pt --labels asr_artifacts/pilot/labels.jsonl --resume --epochs 2 --batch-size 4 --save-every 100
+```
+
+`--device auto` selects CUDA when available and CPU otherwise. Use
+`--device cuda` to fail early when a GPU is missing. CUDA defaults to FP16
+autocast and gradient scaling with float32 CTC. Use `--no-amp` for full
+precision. CPU training uses float32. Each report includes the device,
+precision flag, parameter count, successful optimizer steps and skipped
+updates. CUDA reports peak allocated and reserved memory in MiB per epoch.
+If the first batch runs out of memory, start a fresh run with a smaller
+batch or preset. Dropout is inactive during evaluation and live decoding.
+
+### Recovery
+
+Epoch mode saves the latest checkpoint after each epoch. `--save-every N`
+also saves after every N minibatches. In a partial checkpoint, `epoch` counts
+finished epochs and `batch_offset` counts batches in the next epoch.
+Resuming with `--epochs 2` finishes a partial epoch and runs one more, or
+runs two complete epochs from an epoch boundary. The trainer reproduces
+the input order and skips optimizer updates for already consumed batches.
+It still reads those files to reproduce augmentation. Dropout uses a seed
+derived from the epoch and batch position. Use the same labels, batch size
+and augmentation setting. The model configuration, optimizer, decay horizon
+and AMP scaler state travel with the checkpoint. Hardware or precision
+changes may affect numerical results. Existing checkpoints without model
+metadata load as the original tiny model.
+
+### Kaggle and Colab
+
+1. Run `python -m scripts.package_training` from the repo root. The resulting
+   `asr_artifacts/speech-engine.zip` includes the engine source and configuration.
+   It excludes credentials, checkpoints and audio.
+2. Open the [Kaggle notebook](../notebooks/kaggle_training.ipynb) or
+   [Colab notebook](../notebooks/colab_training.ipynb). Supply the ZIP as
+   described in the first cell. Choose a GPU runtime and run all cells.
+   Check the printed device and successful step count before using speech.
+3. To use private speech data, set `LABELS` to a reviewed JSONL path with
+   its relative audio files intact. Only use data cleared for that runtime.
+   Set a fresh run name for each experiment. The notebooks use a total epoch
+   target and subtract completed epochs on restart.
+4. Keep a private copy of both checkpoint files. Use the optional Drive
+   setting on Colab or save Kaggle outputs and attach them as input to the
+   next session. Set `RESTORE` to the saved directory when needed. Checkpoints
+   on a discarded runtime disk cannot be recovered. No automatic external
+   publication or storage connection is configured.
 
 ## Train on reviewed speech
 
@@ -141,10 +205,35 @@ training exact matches. Keep existing step-based checkpoints in this mode.
 
 Use only trusted local checkpoints. Resume requires the same
 training features and labels in the same order. Checkpoints include the model,
-optimizer, vocabulary and per-bin normalization. The encoder uses two width-64
+optimizer, vocabulary and per-bin normalization. The tiny encoder uses two width-64
 blocks, causal 4× subsampling and masked attention. Training processes full
 clips with a dense mask. Keep recordings and checkpoints under the ignored
 artifacts folder.
+
+## Diagnose blank predictions on Hindi speech
+
+Upload [colab_real_speech.ipynb](../notebooks/colab_real_speech.ipynb) to a
+fresh GPU runtime. Set the Colab secret `HF_TOKEN` to a read token with
+IndicVoices access, enable notebook access and run all cells. The default
+Drive directory is `MyDrive/local-asr-checkpoints/real-hi-v2`. The notebook
+streams the pilot into temporary runtime storage. Leave English disabled
+for this experiment.
+
+The first stage uses one short clip from each of four training speakers,
+full precision, no augmentation, an initial blank bias of -2 and 20 warmup
+updates. Every 50 updates it saves progress and scores both the familiar
+clips and separate validation speakers. A low blank fraction alone can
+also mean repeated or incorrect characters. Check CER, WER, empty outputs
+and exact matches together.
+
+After 300 updates the four familiar clips must have no empty transcripts
+and pooled CER at most 10% to initialize the ten-epoch pilot. The pilot
+fits normalization and vocabulary again on all training clips and aligns
+head weights by character. Validation clips never enter the optimizer.
+The trainer keeps the latest state even if no epoch beats 100% CER.
+The notebook requires both validation CER and WER below 100% for export.
+That minimum check alone cannot establish usability. Compare live decoder
+replay on held-out speakers before considering a model change.
 
 ## Score a checkpoint
 

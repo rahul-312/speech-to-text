@@ -16,6 +16,17 @@ For local research, see [dataset preparation](docs/DATASET.md) and the
 [tiny Conformer training and cached inference check](docs/TINY_CTC.md).
 The training check uses generated tones by default and runs separately from the app.
 
+**Hindi training status · 27 December 2026.** The two-hour V4 checkpoint
+scored **61.75% character error and 94.95% word error** on 267 held-out clips.
+It produced no exact transcripts. The app still uses its existing local model.
+See [experiment results](#hindi-training-results) and
+[continue from two hours to ten](#continue-from-two-hours-to-ten).
+
+For general GPU experiments, see [training on CUDA](docs/TINY_CTC.md#gpu-training).
+The generic [Kaggle](notebooks/kaggle_training.ipynb) and
+[Colab](notebooks/colab_training.ipynb) notebooks use the source-only ZIP
+from `python -m scripts.package_training`. The Hindi notebooks bundle their own source.
+
 [Audio specifications](#audio-specifications) · [Performance](#performance) · [Run locally](#run-locally) · [API](#api)
 
 ## What works today
@@ -75,6 +86,224 @@ Exact dependencies are in [backend requirements](requirements.txt),
 
 The local Conformer starts from random weights. Training runs outside the recording UI.
 The experiments use no hosted recognition services or pretrained models.
+
+### Hindi training results
+
+The goal is to recognize speech from people absent from training. The
+[IndicVoices importer](scripts/indicvoices_corpus.py) streams a pinned Hindi
+training split, reserves speakers by ID, limits each speaker to ten clips,
+and filters duplicate audio and cross-split transcripts. It converts audio
+to 16 kHz mono PCM16. Automatic checks cover audio integrity and whether the
+transcript can fit the available CTC frames. Listening review is still needed
+to verify the words. The official validation split remains unused.
+
+**How to read the results.** An epoch is one pass over the training set.
+CER and WER count substitutions, deletions and insertions divided by the
+reference character or word count. Lower is better. Insertions can push
+either rate above 100%. Exact means the whole normalized transcript matched.
+Greedy decoding chooses the highest-scoring token per frame and collapses
+repeats and blanks. Live replay uses the app's streaming decoder, including
+endpoint detection, beam search and a character model fitted on training text.
+The two decoders can give different results for the same weights.
+
+#### V4 results on the same 267 recordings
+
+Each row uses live replay on about 30 minutes of held-out Hindi speech
+containing 19,807 reference characters and 4,398 words. All four checkpoints
+scored **0/267 exact transcripts**. The same validation set has informed
+development decisions, so these scores are development results.
+
+| Training stage | Clips | Speakers | Character edits | CER | Word edits | WER | Empty |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 clips | 32 | 32 | 15,326 | 77.38% | 4,619 | 105.03% | 0 |
+| 128 clips | 128 | 128 | 14,865 | 75.05% | 4,477 | 101.80% | 0 |
+| 30 minutes | 243 | 243 | 14,662 | 74.02% | 4,325 | 98.34% | 0 |
+| **2 hours, epoch 10** | **1,014** | **783** | **12,231** | **61.75%** | **4,176** | **94.95%** | **1** |
+
+The two-hour model made 2,431 fewer character errors and 149 fewer word
+errors than the 30-minute model. Word recognition remains unreliable.
+These runs do not establish English, Hinglish or live microphone accuracy.
+
+**Why V4 paused.** The two-hour run finished all ten epochs. Training loss
+fell from 3.3394 to 1.7862. Its final greedy scores were as follows.
+
+| Group | Clips | CER | WER | Frames with blank ranked first | Mean blank probability |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original warmup clips | 4 | 55.06% | 90.74% | 57.40% | 52.92% |
+| Current training sample | 32 | 54.39% | 98.87% | 64.30% | 56.37% |
+| Fixed development sample | 16 | 60.06% | 96.98% | 61.34% | 52.21% |
+
+The [stage selection code](scripts/hindi_v4.py) requires at most 50% CER
+on **both training groups**. Neither passed. The notebook paused before
+the 10-hour stage. We ran full live replay separately to obtain the final
+row above. Changing only `MAX_STAGE` to `"10h"` will still hit this check.
+On the 16-clip sample, epoch 7 had the lowest WER (95.46%) and epoch 10
+had the lowest CER (60.06%). Full live replay of epoch 7 is still pending.
+
+#### What changed from V1 to V4
+
+The Colab T4 smoke test learned both generated tones in 97 successful
+updates. Real speech proved considerably harder. V1 and V2 used 264 Hindi
+training clips from 49 speakers (30.15 minutes) and 16 validation clips
+from five other speakers (3.02 minutes). Their live scores are comparable
+within this table. V3 and V4 used the larger 267-clip validation set.
+
+| Pilot | Checkpoint | Live CER | Live WER | Exact |
+| --- | --- | ---: | ---: | ---: |
+| V1 | Epoch 1, selected | 94.93% | 98.27% | 0/16 |
+| V1 | Epoch 10, replayed separately | 93.87% | 97.84% | 0/16 |
+| V2 | Epoch 7, selected | 76.57% | 96.98% | 0/16 |
+| V2 | Epoch 10, replayed separately | 74.31% | 94.38% | 0/16 |
+
+- **V1** trained the small Conformer for ten epochs. Loss fell from 5.4254
+  to 3.6107, yet greedy decoding returned empty text on every validation
+  clip throughout training. Blank was the top token on every measured frame
+  in the final training and validation samples.
+- **[V2](notebooks/colab_real_speech.ipynb)** used the tiny model, full
+  precision, no augmentation, a lower initial blank bias and learning-rate
+  warmup. It first learned four clips, then expanded to the pilot. The live
+  decoder favored epoch 10 over the greedy selector's epoch 7.
+- **[V3](notebooks/colab_hindi_v3.ipynb)** completed the ten-hour import
+  in Colab and trained the small Conformer. Epochs 1–2 used clean audio,
+  3–5 added feature masking, and 6 onward also varied playback speed.
+  Greedy blank frames reached 100% before augmentation began. Live WER
+  selected epoch 5 (99.55% WER, 96.34% CER). After five epochs without
+  improvement, training stopped at epoch 10 (100.05% WER, 97.08% CER,
+  99.41% greedy blank frames, no exact matches).
+- **[V4](notebooks/colab_hindi_v4.ipynb)** reused V3's four-clip checkpoint
+  and expanded through nested, speaker-diverse training sets. It disabled
+  dropout and augmentation to isolate learning rate and normalization.
+  Three 32-clip runs compared peak rates of 0.002 and 0.0005 with fresh
+  statistics, plus 0.0005 with retained statistics. The selected run used
+  **0.0005 and fresh statistics**. Later stages inherited those settings.
+
+#### V4 controls and local checks
+
+In a separate CPU experiment with the tiny model, expanding the vocabulary
+left CER on four familiar clips at 0.38%. Recomputing feature normalization
+raised it to 53.46% before any weight updates. In the shortened 32-clip
+comparison, the original rate triggered the collapse detector. At the lower
+rate, retaining the old statistics improved recall of the original four
+clips but worsened CER on the 32-clip group (87.56% versus 78.92% with fresh
+statistics). This explains why V4 measures both groups. The CPU experiment
+does not establish a single cause for V3's failure.
+
+V4 tracks mean blank probability separately from how often blank ranks
+first. A trial stops after three consecutive epochs with at least 99%
+blank-first frames and at least 95% CER on the current training sample.
+The separate 50% progression check applies at stage completion. Eligible
+final checkpoints are ranked by development CER, then WER. Full live replay
+is reported separately. The notebook also shows reference and predicted
+text and plays three clips with dense labels for listening review.
+
+### Running V4 in Colab
+
+1. Use the Google account containing `MyDrive/local-asr-checkpoints/real-hi-v3/four-clips.pt`.
+   For a new setup, follow the [V3 setup guide](docs/FREE_CLOUD_SETUP.md#hindi-v3-on-colab)
+   to create the warmup checkpoint. Keep the V3 files for comparison.
+2. Upload [colab_hindi_v4.ipynb](notebooks/colab_hindi_v4.ipynb) in Colab
+   and select a GPU runtime. The reported runs used a Tesla T4.
+3. Enable notebook access to a Hugging Face read token named `HF_TOKEN`
+   in Colab Secrets for [IndicVoices](https://huggingface.co/datasets/ai4bharat/IndicVoices).
+   Choose **Run all** and approve Drive access if you trust the notebook.
+   If Secrets times out, enter the token at the hidden dataset prompt and
+   press Enter. Keep secrets out of cells, logs, screenshots and Git.
+4. The notebook reuses `/content/asr-data/real-hi-v3` when available.
+   A fresh runtime streams the corpus again to temporary Colab storage.
+   The stage limit controls training, not the initial corpus download.
+   Keep notebook outputs private because examples include audio and text.
+5. Leave `MAX_STAGE = "128"` for the first run. After reviewing the results,
+   set it to `"30m"` and then `"2h"` in successive runs. In a connected
+   runtime, set the variable in a new cell and call `experiment()`.
+   If the session disconnects, rerun the notebook with the same settings.
+
+| Stage | Epoch budget | Current outcome |
+| --- | ---: | --- |
+| Four clips | 300 warmup updates in V3 | Reused as the V4 starting point |
+| 32 clips | 40 per trial | One configuration selected |
+| 128 clips | 25 | Passed |
+| 30 minutes | 15 | Passed |
+| 2 hours | 10 | Completed, progression paused |
+| 10 hours | Up to 30 in the continuation notebook | GPU run pending |
+
+V4 writes to `MyDrive/local-asr-checkpoints/real-hi-v4/`. Each trial folder
+contains `settings.json`, `metrics.jsonl` and `latest.pt`. The trainer saves
+every 100 batches and at epoch boundaries. When eligible, it also saves
+`latest.best.pt` by greedy validation WER, with CER breaking ties.
+Promoted stages cache full replay scores in `live.json`. The separate
+two-hour replay below prints scores and discards its temporary bundle.
+
+#### Continue from two hours to ten
+
+Upload [colab_hindi_v4_10h.ipynb](notebooks/colab_hindi_v4_10h.ipynb) to
+Colab, select a GPU, enable the read secret and choose **Run all**. Use
+the same Drive account as V4. The notebook reads `latest.pt` from both
+`30m-scale-0.25-retain-False` and `2h-scale-0.25-retain-False` under
+`MyDrive/local-asr-checkpoints/real-hi-v4`. It also checks the two-hour
+`latest.best.pt` when present. The V3 warmup checkpoint is unnecessary.
+
+The [continuation code](scripts/hindi_v4_continue.py) scores the checkpoints
+on identical validation recordings using the live decoder. Lower WER wins,
+with CER breaking ties. Both rates must be below 100% and the two-hour
+checkpoint must improve on the 30-minute baseline without a collapse stop.
+The 50% training CER check still applies in the original staged experiment.
+
+The ten-hour stage inherits the selected weights, learning-rate scale and
+normalization policy. It starts a fresh optimizer with a warmup and cosine
+decay. Dropout and augmentation remain off. It scores live validation each
+epoch and stops after five epochs without improvement, three consecutive
+near-blank training probes, or 30 epochs. A candidate bundle is written only
+if the selected live score improves on the two-hour result.
+
+All new files go under `real-hi-v4/10h-live-v1`. Rerun the notebook unchanged
+to reuse completed comparison scores and recover training from the latest
+100-batch or epoch checkpoint. A new runtime streams the corpus again. The
+notebook leaves previous checkpoints and the app model unchanged.
+
+#### Kaggle fallback for the selected two-hour checkpoint
+
+Colab selected epoch 10 from `real-hi-v4/2h-scale-0.25-retain-False/latest.pt`.
+If Colab cannot allocate CUDA, download that file from Drive and rename the
+copy `hindi-2h.pt`. Import [kaggle_hindi_v4_10h.ipynb](notebooks/kaggle_hindi_v4_10h.ipynb)
+into a private Kaggle notebook, attach the copy as a private input, enable
+Internet and a GPU, and grant access to a read-only `HF_TOKEN` in Secrets.
+The notebook checks CUDA before importing audio, verifies the training
+fingerprint, and repeats live validation before starting the ten-hour run.
+
+Save the entire `/kaggle/working/10h-live-v1` folder privately before ending
+the session. A fresh session needs the original input plus that saved folder
+as a second input to resume. Unsaved runtime files may be lost. Temporary
+audio stays outside the output directory. Rebuild the notebook with
+`python -m scripts.build_kaggle_v4`.
+
+#### Reproduce the two-hour comparison
+
+Run this in a **Colab code cell** after V4 has prepared the dataset and
+defined `groups`, `validation` and `run`. It scores the saved checkpoints
+on the same 267 clips without retraining or changing the app. The reported
+two-hour result above comes from `latest.pt`.
+
+```python
+trial = run / "2h-scale-0.25-retain-False"
+manifest = root / "v4-2h-evaluation.jsonl"
+manifest.write_text(
+    "".join(json.dumps(row) + "\n" for row in groups["2h"].rows + validation.rows),
+    encoding="utf8",
+)
+for name in ("latest.best.pt", "latest.pt"):
+    checkpoint = trial / name
+    if checkpoint.exists():
+        print(name, "epoch", load(checkpoint)["epoch"])
+        with tempfile.TemporaryDirectory() as tmp:
+            scores = export(checkpoint, manifest, Path(tmp) / "candidate.pt")
+            print(json.dumps(scores, indent=2))
+```
+
+For changes to the bundled source, run `python -m scripts.build_colab_v4`
+from the repository root to regenerate both V4 notebooks. See the
+[V4 setup guide](docs/FREE_CLOUD_SETUP.md#hindi-v4-transition-experiment),
+[training loop](speech_engine/training.py), [live decoder](speech_engine/live.py)
+and [export script](scripts/export_local.py).
 
 ### Hindi minibatch experiment
 
@@ -454,14 +683,14 @@ including pauses, and 20 seconds without audio unless paused.
 
 ## Tests and checks
 
-Local verification for the initial Conformer experiment used the optional
-training and audio dependencies. The default environment skips tests that
-require those libraries.
+The V4 speech engine check used the optional training and audio dependencies.
+The default environment skips tests that require those libraries. Backend
+and frontend results below are from earlier checks.
 
 | Check | Result |
 | --- | --- |
-| Speech engine | 49 passed with optional dependencies |
-| Backend with SQLite | 66 passed with local replay fixture, 3 PostgreSQL-specific tests skipped |
+| Speech engine | 58 passed with optional dependencies, 1 CUDA test skipped on CPU |
+| Backend with SQLite | 68 passed with local replay fixture, 3 PostgreSQL-specific tests skipped |
 | Frontend | 44 passed |
 | Ruff, Oxlint, TypeScript and Vite production build | Passed |
 
@@ -549,13 +778,14 @@ and playback, unplug the mic and confirm the session releases the device.
 
 ## Next steps
 
-The [dataset guide](docs/DATASET.md) covers recording multilingual clips,
-checking speaker splits and building a versioned manifest and tokenizer.
-Review the IndicVoices labels by ear and compare [training-only augmentation](docs/TINY_CTC.md#training-only-augmentation)
-against the baseline on the 294-clip split. The [ten-hour importer](docs/DATASET.md#ten-hour-hindi-corpus-importer)
-has passed an offline trial. The full download is pending. Collect reviewed English
-and code-switched speech. Measure live recognition on unseen speakers
-and physical microphones before relying on saved transcripts.
+1. Run the [V4 continuation](#continue-from-two-hours-to-ten) in Colab and
+   record the selected two-hour epoch and ten-hour live validation results.
+2. Review labels by ear, compare [training-only augmentation](docs/TINY_CTC.md#training-only-augmentation)
+   against a clean baseline, and test independent speakers and physical
+   microphones before replacing the app model.
+3. Collect reviewed English and Hindi–English code-switched recordings.
+   Use the [dataset guide](docs/DATASET.md) for speaker splits, manifests
+   and tokenizer preparation. Report language-specific results separately.
 
 See the [streaming ASR plan](docs/STREAMING_ASR_PLAN.md) and
 [free cloud setup](docs/FREE_CLOUD_SETUP.md). Keep private audio under

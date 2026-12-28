@@ -1,5 +1,6 @@
 """Local TinyCTC inference. Share frozen weights, never per-utterance state."""
 
+import wave
 from functools import lru_cache
 
 import numpy as np
@@ -13,6 +14,26 @@ from .streaming import EncoderStream, GreedyStream
 from .tokenizer import Tokenizer
 
 
+def replay_validation(path, root, rows, progress=None):
+    """Score the app's final transcripts, including its normal endpoint handling."""
+    from .evaluation import score
+
+    def predictions():
+        for i, row in enumerate(rows, 1):
+            engine = LiveDecoder(path)
+            events = []
+            with wave.open(str(root / row["path"])) as wav:
+                while pcm := wav.readframes(1600):
+                    events.extend(engine.push(pcm))
+            events.extend(engine.push(None))
+            text = " ".join(t for kind, t in events if kind == "final")
+            yield row["language"], row["normalized"], text
+            if progress:
+                progress(i, len(rows))
+
+    return score(predictions())
+
+
 @lru_cache(maxsize=1)
 def load_model(path, modified_ns):
     # Include mtime in the key so new recordings pick up atomic replacements.
@@ -21,8 +42,7 @@ def load_model(path, modified_ns):
     if state["version"] != 1:
         raise ValueError("Unknown model version")
     tokenizer = Tokenizer(state["characters"])
-    model = TinyCTC(tokenizer.size)
-    model.load_state_dict(state["model"])
+    model = TinyCTC.from_checkpoint(state)
     mean, std = state["mean"], state["std"]
     if (
         any(x.shape != (BINS,) or not torch.isfinite(x).all() for x in (mean, std))

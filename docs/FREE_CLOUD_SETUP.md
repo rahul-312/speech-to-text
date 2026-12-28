@@ -1,8 +1,74 @@
 # Free cloud setup for streaming speech recognition
 
-This is the default infrastructure plan for the [Hindi, English and Hinglish recognizer](STREAMING_ASR_PLAN.md). The spending target is ₹0. Train from random weights without pretrained models, an LLM or a transcription API. Microphone capture and WAV replay use the local feature extractor. Word recognition will follow model training.
+This is the default infrastructure plan for the [Hindi, English and Hinglish recognizer](STREAMING_ASR_PLAN.md). The spending target is ₹0. Train from random weights without pretrained models, an LLM or a transcription API. Microphone capture and WAV replay use the local feature extractor and optional experimental recognizer.
+
+Start with the [GPU training guide](TINY_CTC.md#gpu-training) and the
+[Kaggle](../notebooks/kaggle_training.ipynb) or
+[Colab](../notebooks/colab_training.ipynb) notebook. The notebooks use
+local checkpoint files and optional private storage. The additional backup
+and deployment services below are planned integrations.
 
 The 4,000-hour target describes the amount of unique speech we want to use. Streaming lets us avoid buying a 2 TB drive. Free services cannot guarantee enough GPU time, bandwidth or persistent storage to finish training at that scale.
+
+## Hindi V4 transition experiment
+
+Upload [colab_hindi_v4.ipynb](../notebooks/colab_hindi_v4.ipynb) to Colab
+using the account that owns `real-hi-v3/four-clips.pt`. Enable the read
+secret and run all on a GPU. The notebook reuses the V3 runtime corpus when
+available. A new runtime streams the pinned corpus again. No audio is
+downloaded to the laptop. Keep audio and transcript outputs private.
+
+The baseline compares greedy decoding of the original four training clips,
+32 training clips and a fixed 16-clip development sample. It also checks
+the effect of vocabulary expansion and feature normalization before any
+updates. Listen to the three dense transcript examples. A CTC length check
+can rule out impossible alignments but cannot tell if someone said the words.
+
+The first comparison starts from identical weights at peak learning rates
+0.002 and 0.0005, then repeats 0.0005 with the previous feature statistics.
+Each run gets up to 40 epochs. Three consecutive training probes with at
+least 99% blank argmax frames and at least 95% CER stop that trial.
+Only final checkpoints with at most 50% CER on both the original four clips
+and the current training sample can advance. These are experimental thresholds.
+Among eligible trials, lowest development CER wins, with WER breaking ties.
+The notebook reports live replay separately on the full validation split.
+
+The default run pauses after at most 128 clips. To extend a successful run,
+set `MAX_STAGE` to `"30m"` or `"2h"` and rerun. Each stage uses the
+previously selected weights, learning-rate scale and normalization policy.
+V4 stores progress in `real-hi-v4` and leaves the app model untouched.
+For ten hours, use the [V4 continuation](../notebooks/colab_hindi_v4_10h.ipynb).
+It compares the saved two-hour checkpoints with the 30-minute baseline by
+live replay before training. See the [resume instructions](../README.md#continue-from-two-hours-to-ten).
+Rebuild both notebooks with `python -m scripts.build_colab_v4`.
+
+## Hindi V3 on Colab
+
+Upload [colab_hindi_v3.ipynb](../notebooks/colab_hindi_v3.ipynb) to a fresh GPU
+runtime. Enable the read token `HF_TOKEN` in Colab Secrets, run all cells and
+approve Drive access. If Secrets times out, use the hidden prompt under the
+dataset cell. Keep the token out of notebook source and outputs.
+
+The pinned IndicVoices import targets ten hours of Hindi training speech and
+30 minutes from separate validation speakers, with at most ten clips per
+speaker. Runtime audio is temporary. Checkpoints and metrics go to
+`MyDrive/local-asr-checkpoints/real-hi-v3`. Rerun the notebook unchanged to
+rebuild the dataset and resume. A fresh import can take time. Training saves
+every 100 batches and at epoch boundaries. The ETA covers the current phase.
+
+The small Conformer first learns four short recordings. That stage requires
+at most 10% training CER and no empty transcripts before initializing the full
+run. Epochs 1–2 use clean audio, 3–5 add feature masks, and later epochs also
+vary playback speed. The full run uses a maximum of 30 epochs and stops after
+five consecutive epochs without improvement. Live replay on the validation
+split determines the best WER with CER as the tiebreaker. Greedy blank rates
+are diagnostic. Only a candidate below 100% on both live error rates is
+exported. Evaluate it and the old model on the same independent recordings
+before replacing anything in the app.
+
+Run `python -m scripts.build_colab_v3` from the project root after editing the
+training code to refresh the bundled sources. The generator reads an allowlist
+of project modules and configuration files.
 
 ## Where each part runs
 

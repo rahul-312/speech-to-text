@@ -8,6 +8,24 @@ from .config import BINS
 
 CHUNK_STEPS = 4
 LEFT_STEPS = 4 * CHUNK_STEPS
+PRESETS = {
+    "tiny": {"width": 64, "layers": 2, "dropout": 0.0},
+    "small": {"width": 128, "layers": 6, "dropout": 0.1},
+    "medium": {"width": 256, "layers": 8, "dropout": 0.1},
+}
+
+
+def model_config(preset=None, dropout=None, saved=None):
+    config = dict(saved or PRESETS[preset or "tiny"])
+    if preset is not None and any(
+        config[k] != PRESETS[preset][k] for k in ("width", "layers")
+    ):
+        raise ValueError("Incompatible model size")
+    if dropout is not None:
+        config["dropout"] = dropout
+    if saved is not None and saved != config:
+        raise ValueError("Incompatible dropout")
+    return config
 
 
 class CausalConv(nn.Conv1d):
@@ -25,8 +43,9 @@ def feed_forward(width):
 
 
 class ConformerBlock(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, dropout):
         super().__init__()
+        self.dropout = nn.Dropout(dropout)
         self.first = feed_forward(width)
         self.norm = nn.LayerNorm(width)
         self.attention = nn.MultiheadAttention(width, 4, batch_first=True)
@@ -41,10 +60,12 @@ class ConformerBlock(nn.Module):
         self.output = nn.LayerNorm(width)
 
     def forward(self, x, mask=None, *, cache=None):
-        x = x + 0.5 * self.first(x)
+        x = x + 0.5 * self.dropout(self.first(x))
         q = self.norm(x)
         if cache is None:
-            x = x + self.attention(q, q, q, attn_mask=mask, need_weights=False)[0]
+            x = x + self.dropout(
+                self.attention(q, q, q, attn_mask=mask, need_weights=False)[0]
+            )
         else:
             x = x + self.cached_attention(q, cache)
         gated = self.gate(x).transpose(1, 2)
@@ -52,8 +73,8 @@ class ConformerBlock(nn.Module):
             gated = torch.cat([cache.get("conv", gated[..., :0]), gated], dim=-1)
             cache["conv"] = gated[..., 1 - self.depthwise.kernel_size[0] :].clone()
         conv = self.depthwise(gated)[..., -x.size(1) :]
-        x = x + self.project(conv.transpose(1, 2))
-        return self.output(x + 0.5 * self.second(x))
+        x = x + self.dropout(self.project(conv.transpose(1, 2)))
+        return self.output(x + 0.5 * self.dropout(self.second(x)))
 
     def cached_attention(self, x, cache):
         attn = self.attention
@@ -77,16 +98,28 @@ class ConformerBlock(nn.Module):
 class TinyCTC(nn.Module):
     """Input [batch, frames, bins], optionally right-padded."""
 
-    def __init__(self, vocabulary, width=64, layers=2):
+    def __init__(self, vocabulary, width=64, layers=2, dropout=0.0):
         super().__init__()
+        if not 0 <= dropout < 1:
+            raise ValueError("Dropout must be in [0, 1)")
         self.subsample = nn.Sequential(
             CausalConv(BINS, width, 3, stride=2),
             nn.SiLU(),
             CausalConv(width, width, 3, stride=2),
             nn.SiLU(),
         )
-        self.blocks = nn.ModuleList(ConformerBlock(width) for _ in range(layers))
+        self.blocks = nn.ModuleList(
+            ConformerBlock(width, dropout) for _ in range(layers)
+        )
         self.head = nn.Linear(width, vocabulary)
+
+    @classmethod
+    def from_checkpoint(cls, state):
+        model = cls(
+            state["model"]["head.weight"].size(0), **state.get("architecture", {})
+        )
+        model.load_state_dict(state["model"])
+        return model.eval()
 
     @staticmethod
     def output_lengths(lengths):
