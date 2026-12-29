@@ -7,6 +7,7 @@ import { Clock, Mic, Wave, Waves } from './icons'
 import Dashboard from './pages/Dashboard'
 import Detail from './pages/Detail'
 import Record from './pages/Record'
+import { SavedEvaluation } from './pages/Evaluate'
 
 function SignIn({ onDone }: { onDone: (username: string) => void }) {
   const [error, setError] = useState('')
@@ -95,13 +96,14 @@ export default function App() {
     <>
       <Waves />
       <header className="border-b border-line bg-white">
-        <nav className="flex items-center gap-2 px-4 sm:px-10">
+        <nav className="flex items-center gap-2 px-2 lg:px-10 max-md:[&_svg]:hidden max-md:[&_a]:px-1 max-md:[&_span]:sr-only">
           <Link to="/" className="mr-auto flex items-center gap-3 text-lg font-semibold">
             <Wave className="size-8 text-accent" />
             <span className="max-sm:sr-only">Speech to Text</span>
           </Link>
           <NavLink to="/" end className={tab}><Mic className="size-5" />Record</NavLink>
           <NavLink to="/history" className={tab}><Clock className="size-5" />History</NavLink>
+          <NavLink to="/evaluate" className={tab}><Wave className="size-5" />Evaluate</NavLink>
           <span className="max-w-28 truncate max-sm:hidden">{user}</span>
           <button className="btn" onClick={() => void logout()}>Log out</button>
         </nav>
@@ -109,7 +111,9 @@ export default function App() {
       <main className="mx-auto max-w-5xl px-4 py-8">
         {error && <p role="alert" className="text-danger">{error}</p>}
         <Routes>
-          <Route path="/" element={<Record />} />
+          <Route path="/" element={<Record key="record" />} />
+          <Route path="/evaluate" element={<Record key="evaluate" evaluation />} />
+          <Route path="/evaluate/:id" element={<SavedEvaluation />} />
           <Route path="/history" element={<Dashboard />} />
           <Route path="/history/:id" element={<Detail />} />
           <Route path="*" element={<p>Page not found.</p>} />

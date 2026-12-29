@@ -56,6 +56,33 @@ discard it, start another recording, switch sources or leave the page.
 **History** stores text and metadata in the database independently of audio
 previews. Existing transcripts remain available.
 
+## Model evaluation
+
+After applying migrations, sign in and open **Evaluate** (`/evaluate`). Choose
+Hindi, English or Hinglish. Record a short sentence or replay a WAV, enter the
+exact words you spoke, then click **Save and score**. The transcript goes to
+History. Scoring saves the reference under your account. Audio stays out of
+the database. **Evaluate original** in History also works for completed live
+transcriptions made since this feature was installed.
+
+- Wrong words show expected → recognized, missing words are struck through
+  and extra words are underlined. Editing History leaves the original score
+  intact. Deleting a segment invalidates the evaluation. Deleting the
+  transcription removes it entirely.
+- Word and character error rates divide the minimum number of edits by
+  reference words and Unicode code points respectively. Lower is better.
+  Insertions can push rates above 100%. As in training, scoring normalizes
+  Unicode to NFC and collapses whitespace. Case, punctuation and spaces
+  between words count for character scoring. Each text is limited to 300
+  words and 1,500 characters.
+- Finalization measures server time from Stop or the recording limit to
+  final transcript processing. It excludes network delivery and browser rendering.
+- The dashboard pools edit counts across all scored clips per checkpoint
+  (filename stem and short SHA-256 digest) and language setting. It averages
+  available finalization times. Use identical WAVs and references across
+  checkpoints to compare versions. These personal scores are separate from
+  the 267-clip validation benchmark.
+
 ## Technology stack
 
 | Layer | Tools in use | Responsibility |
@@ -679,6 +706,8 @@ handshakes. Never include account credentials in socket messages.
 | GET, POST | `/api/transcriptions` | List with `search` and `page`, or create with `title` and optional `text` |
 | GET, PATCH, DELETE | `/api/transcriptions/{id}` | Read, rename or delete an entry |
 | PATCH, DELETE | `/api/transcriptions/{id}/segments/{segment_id}` | Edit text or delete a segment |
+| GET | `/api/evaluations?page=1` | Paginated scores and all-page totals by checkpoint and language |
+| GET, PATCH, DELETE | `/api/evaluations/{transcription_id}` | Inspect original prediction, set or replace score with `{"reference":"..."}`, or clear score and reference while keeping History |
 
 ### WebSocket transcription
 
@@ -712,8 +741,8 @@ results below are from earlier checks.
 | Check | Result |
 | --- | --- |
 | Speech engine | 58 passed with optional dependencies, 1 CUDA test skipped on CPU |
-| Backend with SQLite | 70 passed with Hindi and mixed replay fixtures, 3 PostgreSQL-specific tests skipped |
-| Frontend | 44 passed |
+| Backend with SQLite | 72 passed with Hindi and mixed replay fixtures, 3 PostgreSQL-specific tests skipped |
+| Frontend | 45 passed |
 | Ruff, Oxlint, TypeScript and Vite production build | Passed |
 
 Run each block from the repository root. Activate the Python environment first.

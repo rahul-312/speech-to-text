@@ -29,6 +29,18 @@ class Transcription(models.Model):
         return self.title
 
 
+class Evaluation(models.Model):
+    transcription = models.OneToOneField(
+        Transcription, primary_key=True, on_delete=models.CASCADE, related_name="evaluation"
+    )
+    model_version = models.CharField(max_length=160)
+    language = models.CharField(max_length=4)
+    latency_ms = models.PositiveIntegerField(null=True)
+    reference = models.TextField(blank=True)
+    result = models.JSONField(null=True)
+    scored_at = models.DateTimeField(null=True)
+
+
 class Segment(models.Model):
     transcription = models.ForeignKey(
         Transcription, on_delete=models.CASCADE, related_name="segments"

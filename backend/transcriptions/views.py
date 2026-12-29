@@ -1,10 +1,11 @@
+from django.db import transaction
 from django.db.models import OuterRef, Subquery
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import mixins, viewsets
 from rest_framework.filters import SearchFilter
 
-from .models import Segment, Transcription
+from .models import Evaluation, Segment, Transcription
 from .serializers import (
     SegmentSerializer,
     TranscriptionListSerializer,
@@ -29,7 +30,7 @@ class TranscriptionViewSet(viewsets.ModelViewSet):
         if self.action == "list":
             first = Segment.objects.filter(transcription=OuterRef("pk")).order_by("seq")
             return owned.annotate(preview=Subquery(first.values("text")[:1]))
-        return owned
+        return owned.select_related("evaluation")
 
     def get_serializer_class(self):
         if self.action == "list":
@@ -44,6 +45,11 @@ class SegmentViewSet(
     http_method_names = ["patch", "delete", "options"]
     serializer_class = SegmentSerializer
     queryset = Segment.objects.all()
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        Evaluation.objects.filter(transcription_id=instance.transcription_id).delete()
+        instance.delete()
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):

@@ -21,11 +21,13 @@ class AudioSession:
         self.max_send_ms = 0.0
         self.audio_ms = 0
         self.stopping = False
+        self.stop_time = None
         self.aborted = False
 
     async def stop(self, *, abort=False):
         self.aborted |= abort
         if not self.stopping:
+            self.stop_time = asyncio.get_running_loop().time()
             self.stopping = True
             self.queue.put_nowait(STOP)
 
@@ -86,6 +88,8 @@ class AudioSession:
             if not remaining or asyncio.get_running_loop().time() >= deadline:
                 await self.emit("limit")
                 break
+        if self.stop_time is None:
+            self.stop_time = asyncio.get_running_loop().time()
         self.stopping = True
         async with asyncio.timeout(settings.AUDIO_IO_TIMEOUT):
             await engine.finish()

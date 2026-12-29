@@ -1,10 +1,51 @@
 import pytest
 from rest_framework.test import APIClient
 
-from transcriptions.models import Transcription
+from transcriptions.models import Evaluation, Transcription
 
 pytestmark = pytest.mark.django_db
 URL = "/api/transcriptions"
+
+
+def test_evaluation(api, django_user_model):
+    item = Transcription.objects.create(owner=api.owner, title="Speech")
+    url = f"/api/evaluations/{item.pk}"
+    assert api.get(url).status_code == 404
+    Evaluation.objects.create(
+        transcription=item, model_version="v4", language="auto", latency_ms=52
+    )
+    segment = item.segments.create(seq=1, text="edited", original_text="आज very good")
+    assert api.get("/api/evaluations").json()["count"] == 0
+    for ref in ["", "  ", "x"*1501, "a "*301]:
+        assert api.patch(url, {"reference": ref}).status_code == 400
+    response = api.patch(url, {"reference":"आज  good", "prediction":"edited"}).json()
+    assert response["prediction"] == "आज very good"
+    assert response["result"]["wer"] == 0.5
+    assert response["result"]["alignment"][1]["kind"] == "insertion"
+    assert api.patch(url, {"reference":"आज"}).json()["result"]["wer"] == 2
+    history = api.get("/api/evaluations").json()
+    assert history["count"] == 1
+    assert history["models"][0]["word_errors"] == 2
+    assert history["models"][0]["latency_ms"] == 52
+    api.force_authenticate(django_user_model.objects.create_user("other"))
+    assert api.get("/api/evaluations").json()["models"] == []
+    assert api.get(url).status_code == api.delete(url).status_code == 404
+    assert api.patch(url, {"reference":"test"}).status_code == 404
+    api.force_authenticate(api.owner)
+    assert api.delete(url).status_code == 204
+    assert api.get(url).json()["result"] is None
+    result = api.patch(url, {"reference":"आज very nice day"}).json()["result"]
+    assert {e["kind"] for e in result["alignment"]} == {"equal","substitution","deletion"}
+    assert api.delete(f"{URL}/{item.pk}/segments/{segment.pk}").status_code == 204
+    assert api.get(url).status_code == 404
+
+
+def test_empty_prediction(api):
+    item = Transcription.objects.create(owner=api.owner, title="Silence")
+    Evaluation.objects.create(transcription=item, model_version="v4", language="hi")
+    result = api.patch(f"/api/evaluations/{item.pk}", {"reference":"नमस्ते"}).json()["result"]
+    assert result["wer"] == result["cer"] == 1
+    assert result["alignment"][0]["kind"] == "deletion"
 
 
 @pytest.fixture

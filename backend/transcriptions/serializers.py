@@ -26,6 +26,11 @@ class TranscriptionListSerializer(serializers.ModelSerializer):
 
 
 class TranscriptionSerializer(serializers.ModelSerializer):
+    can_evaluate = serializers.SerializerMethodField()
+
+    def get_can_evaluate(self, obj) -> bool:
+        return obj.status == Transcription.Status.COMPLETED and hasattr(obj, "evaluation")
+
     segments = SegmentSerializer(many=True, read_only=True)
     text = serializers.CharField(
         write_only=True, required=False, allow_blank=True, max_length=MAX_TEXT_LENGTH
@@ -35,7 +40,7 @@ class TranscriptionSerializer(serializers.ModelSerializer):
         model = Transcription
         fields = [
             "id", "title", "status", "duration_ms", "created_at", "updated_at",
-            "segments", "text",
+            "segments", "text", "can_evaluate",
         ]  # fmt: skip
         read_only_fields = ["status", "duration_ms"]
 
