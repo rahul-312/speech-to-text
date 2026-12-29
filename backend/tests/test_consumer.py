@@ -144,6 +144,11 @@ async def test_local_model_replay_and_history(settings, language):
     assert segments and messages[-1]["status"] == "completed"
     item = await Transcription.objects.aget(pk=ready[-1]["id"])
     assert item.owner_id == ws.scope["user"].pk
+    from transcriptions.models import Evaluation
+
+    evaluation = await Evaluation.objects.aget(pk=item.pk)
+    assert evaluation.language == language and evaluation.latency_ms >= 0
+    assert evaluation.model_version.startswith(bundle.stem)
     assert [s.text async for s in item.segments.order_by("seq")] == segments
 
 

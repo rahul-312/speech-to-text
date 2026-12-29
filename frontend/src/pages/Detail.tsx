@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { clock } from '../clock'
 import { speak, stopSpeaking } from '../speech'
@@ -83,6 +83,7 @@ export default function Detail() {
         {new Date(data.created_at).toLocaleString()} · {clock(data.duration_ms)} · {data.status}
       </p>
       <div className="mb-4 flex flex-wrap gap-2">
+        {data.can_evaluate && <Link className="btn" to={`/evaluate/${id}`}>Evaluate original</Link>}
         <button className="btn btn-primary" disabled={!texts.length} onClick={() => void readAloud()}>{speaking ? 'Stop reading' : 'Read aloud'}</button>
         <button className="btn" disabled={!texts.length} onClick={() => void copy()}>Copy</button>
         <button className="btn" disabled={!texts.length} onClick={download}>Download .txt</button>

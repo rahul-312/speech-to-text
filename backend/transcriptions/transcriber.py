@@ -1,9 +1,11 @@
 """Local CPU recognition with an independent decoder per WebSocket."""
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from typing import Literal, Protocol
 
 from django.conf import settings
@@ -48,10 +50,20 @@ def checkpoint_for(language):
     return settings.ASR_CHECKPOINT
 
 
+@lru_cache(maxsize=8)
+def model_version(path, modified_ns):
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return f"{path.stem[:140]} · {digest[:12]}"
+
+
 def load_decoder(language="auto"):
     from speech_engine.live import LiveDecoder
 
-    return LiveDecoder(settings.PROJECT_DIR / checkpoint_for(language), language)
+    path = settings.PROJECT_DIR / checkpoint_for(language)
+    decoder = LiveDecoder(path, language)
+    decoder.version = model_version(path, path.stat().st_mtime_ns)
+    return decoder
 
 
 @asynccontextmanager
@@ -63,4 +75,6 @@ async def open_transcriber(language="auto"):
     except Exception as exc:
         log.exception("Could not load local transcription model")
         raise EngineUnavailable("Could not load checkpoint") from exc
-    yield LocalRecognizer(decoder)
+    recognizer = LocalRecognizer(decoder)
+    recognizer.version = decoder.version
+    yield recognizer

@@ -8,7 +8,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from . import transcriber
-from .models import Segment, Transcription
+from .models import Evaluation, Segment, Transcription
 from .session import AudioSession
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,7 @@ class Recognition:
         self.last_end = 0
         self.pending = ""
         self.item = None
+        self.version = None
 
     async def _create(self, title, owner):
         self.item = await Transcription.objects.acreate(
@@ -66,6 +67,8 @@ class Recognition:
             async with AsyncExitStack() as stack:
                 async with asyncio.timeout(15):
                     engine = await stack.enter_async_context(transcriber.open_transcriber(language))
+                self.version = getattr(engine, "version", None)
+                self.language = language
                 await _protected_write(self._create(title, owner))
                 await self.emit("ready", id=str(self.item.id), max_ms=settings.MAX_RECORDING_MS)
                 if await self._stream(engine):
@@ -164,6 +167,16 @@ class Recognition:
             return
         if self.pending:  # spoken but never finalized: keep it
             await self._save_final(self.pending)
+        if self.version and status == Transcription.Status.COMPLETED:
+            stopped = self.session.stop_time
+            latency = (
+                None if stopped is None
+                else round((asyncio.get_running_loop().time() - stopped) * 1000)
+            )
+            await Evaluation.objects.acreate(
+                transcription=self.item, model_version=self.version,
+                language=self.language, latency_ms=latency,
+            )
         await Transcription.objects.filter(pk=self.item.pk).aupdate(
             status=status, duration_ms=self.session.audio_ms, updated_at=timezone.now()
         )

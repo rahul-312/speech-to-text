@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { EvaluationPanel, Scores } from './Evaluate'
 import { BINS, RATE } from '../audio/format'
 import type { Language } from '../audio/previewSocket'
 import { FeaturePanel } from '../components/FeaturePanel'
@@ -7,11 +8,11 @@ import { clock } from '../clock'
 import { Mic, Square, Wave } from '../icons'
 import { useRecorder } from '../useRecorder'
 
-export default function Record() {
+export default function Record({ evaluation = false }: { evaluation?: boolean }) {
   const { state, reset, elapsed, level, start, stop, paused, togglePause, recording } = useRecorder()
   const [replay, setReplay] = useState(false)
-  const [transcribe, setTranscribe] = useState(false)
-  const [language, setLanguage] = useState<Language>('auto')
+  const [transcribe, setTranscribe] = useState(evaluation)
+  const [language, setLanguage] = useState<Language>(evaluation ? 'hi' : 'auto')
   const [buffer, setBuffer] = useState<AudioBuffer>()
   const Icon = replay ? Wave : Mic
   function clearFile() {
@@ -42,7 +43,8 @@ export default function Record() {
           ))}
           <Icon className="size-11" />
         </div>
-        <h1 className="text-3xl font-bold sm:text-4xl">{replay ? 'Test a WAV file' : 'Record and listen'}</h1>
+        <h1 className="text-3xl font-bold sm:text-4xl">{evaluation ? 'Model evaluation' : replay ? 'Test a WAV file' : 'Record and listen'}</h1>
+        {evaluation && <p className="mt-2">Record a short sentence or replay a WAV, then compare what you said with the original transcript.</p>}
         <p className="mt-2 text-muted">{transcribe ? 'Final text is saved in History. Audio is not saved on the server.' : replay ? 'Replay streams audio to the server at its original speed.' : 'Press Stop to listen back. The server analyzes your audio live without saving it.'}</p>
       </div>
       <div className="mx-auto max-w-3xl rounded-3xl border border-line bg-white p-5 shadow-xl shadow-ink/5">
@@ -57,14 +59,14 @@ export default function Record() {
               }}>{label}</button>
           ))}
         </div>
-        <label className="mb-5 flex items-center gap-3 font-semibold">
+        {!evaluation && <label className="mb-5 flex items-center gap-3 font-semibold">
           <input type="checkbox" checked={transcribe} disabled={active || locked}
             className="size-5 accent-accent" onChange={event => {
               reset()
               setTranscribe(event.target.checked)
             }} />
           Transcribe live and save to History
-        </label>
+        </label>}
         {transcribe && (
           <div className="mb-5 space-y-2">
             <label className="block font-semibold">Spoken language
@@ -131,6 +133,10 @@ export default function Record() {
           </section>
         ) : <FeaturePanel features={features} />}
       </div>
+      {evaluation && <>
+        <EvaluationPanel id={phase === 'done' && !state.interrupted ? state.id : null} />
+        <Scores />
+      </>}
     </>
   )
 }
